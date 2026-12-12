@@ -36,6 +36,8 @@ Store::Store(const QString &path) {
         "CASCADE, id TEXT, data TEXT, opened INTEGER NOT NULL, PRIMARY KEY(backend,id))",
         "CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY CHECK(id=1), "
         "revision INTEGER NOT NULL, data TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS user_projects (id INTEGER PRIMARY KEY CHECK(id=1), "
+        "revision INTEGER NOT NULL, data TEXT NOT NULL)",
         // Additive: older versions can still use this database. Server metadata
         // writes cannot overwrite read state, including events arriving first.
         "CREATE TABLE IF NOT EXISTS unread_sessions (backend TEXT REFERENCES backends(id) "
@@ -152,6 +154,49 @@ void Store::removeBackend(const QString &id) {
     QSqlQuery q(db);
     q.prepare("DELETE FROM backends WHERE id=?");
     q.addBindValue(id);
+    run(q);
+}
+UserProjects Store::userProjects() const {
+    try {
+        QSqlQuery q(db);
+        q.prepare("SELECT revision,data FROM user_projects WHERE id=1");
+        run(q);
+        if (!q.next())
+            return {};
+        const auto bytes = q.value(1).toByteArray();
+        if (bytes.size() > 16 * 1024 * 1024)
+            throw std::runtime_error("Saved Projects collection exceeds its size limit.");
+        QJsonParseError error;
+        const auto doc = QJsonDocument::fromJson(bytes, &error);
+        if (error.error != QJsonParseError::NoError || !doc.isObject())
+            throw std::runtime_error("Cannot read the saved Projects collection.");
+        auto snapshot = UserProjects::fromJson(doc.object());
+        if (snapshot.revision != q.value(0).toLongLong())
+            throw std::runtime_error("Saved Projects revision is inconsistent.");
+        return snapshot;
+    } catch (...) {
+        projectsReadable = false;
+        throw;
+    }
+}
+void Store::save(const UserProjects &snapshot) {
+    if (!projectsReadable)
+        throw std::runtime_error(
+            "Unreadable Projects data has been preserved; saving is disabled.");
+    const auto error = snapshot.validate();
+    if (!error.isEmpty())
+        throw std::runtime_error(error.toStdString());
+    if (snapshot.revision <= userProjects().revision)
+        return;
+    const auto bytes = QJsonDocument(snapshot.json()).toJson(QJsonDocument::Compact);
+    if (bytes.size() > 16 * 1024 * 1024)
+        throw std::runtime_error("Saved Projects collection exceeds its size limit.");
+    QSqlQuery q(db);
+    q.prepare("INSERT INTO user_projects VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET "
+              "revision=excluded.revision,data=excluded.data "
+              "WHERE excluded.revision>user_projects.revision");
+    q.addBindValue(snapshot.revision);
+    q.addBindValue(bytes);
     run(q);
 }
 void Store::removeSession(const QString &backend, const QString &id) {

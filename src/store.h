@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "types.h"
+#include "userprojects.h"
 #include "workspace.h"
 #include <QList>
 #include <QSqlDatabase>
@@ -17,6 +18,8 @@ class Store {
     QList<Session> sessions() const;
     QList<SessionReadState> readStates() const;
     WorkspaceSnapshot workspace() const;
+    UserProjects userProjects() const;
+    void save(const UserProjects &projects);
     void save(const WorkspaceSnapshot &snapshot);
     void save(const BackendProfile &profile);
     void save(const Project &project);
@@ -28,5 +31,6 @@ class Store {
   private:
     QSqlDatabase db;
     mutable bool workspaceReadable = true;
+    mutable bool projectsReadable = true;
 };
 } // namespace Archcodex

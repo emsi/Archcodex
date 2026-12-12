@@ -28,6 +28,11 @@ class StoreWriter : public QObject {
             snapshot.sessions = store->sessions();
             snapshot.readStates = store->readStates();
             try {
+                snapshot.userProjects = store->userProjects();
+            } catch (const std::exception &e) {
+                snapshot.projectsError = QString::fromUtf8(e.what());
+            }
+            try {
                 snapshot.workspace = store->workspace();
             } catch (const std::exception &e) {
                 snapshot.workspaceError = QString::fromUtf8(e.what());
@@ -38,6 +43,7 @@ class StoreWriter : public QObject {
             emit failed(QString::fromUtf8(e.what()));
             StoreSnapshot snapshot;
             snapshot.workspaceError = QString::fromUtf8(e.what());
+            snapshot.projectsError = snapshot.workspaceError;
             emit loaded(snapshot);
         }
     }
@@ -125,6 +131,7 @@ class StoreWriter : public QObject {
     void failed(const QString &error);
     void workspaceFailed(const QString &error);
     void workspaceSaved(const Archcodex::WorkspaceSnapshot &snapshot);
+    void projectsFailed(const QString &error);
     void backendRetired(const QString &id, quint64 token, const QString &error);
 };
 AsyncStore::AsyncStore(const QString &path, QObject *parent)
@@ -135,6 +142,7 @@ AsyncStore::AsyncStore(const QString &path, QObject *parent)
     connect(writer, &StoreWriter::failed, this, &AsyncStore::failed);
     connect(writer, &StoreWriter::workspaceFailed, this, &AsyncStore::workspaceFailed);
     connect(writer, &StoreWriter::workspaceSaved, this, &AsyncStore::workspaceSaved);
+    connect(writer, &StoreWriter::projectsFailed, this, &AsyncStore::projectsFailed);
     connect(writer, &StoreWriter::backendRetired, this, &AsyncStore::backendRetired,
             Qt::QueuedConnection);
     worker->post([w = writer, path] { w->initialize(path); });
@@ -165,6 +173,14 @@ void AsyncStore::save(const WorkspaceSnapshot &snapshot) {
                 emit w->workspaceSaved(snapshot);
             else
                 emit w->workspaceFailed(error);
+        });
+}
+void AsyncStore::save(const UserProjects &snapshot) {
+    writer->enqueue(
+        "user-projects", [snapshot](Store &store) { store.save(snapshot); },
+        [w = writer](const QString &error) {
+            if (!error.isEmpty())
+                emit w->projectsFailed(error);
         });
 }
 void AsyncStore::retireBackend(const QString &id, quint64 token) {

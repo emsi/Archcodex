@@ -72,11 +72,11 @@ SettingsDialog::SettingsDialog(bool hide, bool showAll, const QString &localExec
     hideUnsaved->setObjectName("hideUnsavedSetting");
     hideUnsaved->setChecked(hide);
     application->addWidget(hideUnsaved);
-    showBackendType = new QCheckBox("Show backend type in flat session names");
+    showBackendType = new QCheckBox("Show backend type in source names");
     showBackendType->setObjectName("flatShowBackendType");
     showBackendType->setChecked(showType);
-    showBackendType->setToolTip(
-        "Include Codex or myCodex between the location and configuration name in Flat view.");
+    showBackendType->setToolTip("Include Codex or myCodex between the location and configuration "
+                                "name in Flat view and Projects.");
     application->addWidget(showBackendType);
     auto *clientLabel = new QLabel("Local Codex executable");
     localCodex = new QLineEdit(localExecutable);

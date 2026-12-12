@@ -6,6 +6,7 @@
 #include "fixture.h"
 #include "notifications.h"
 #include "opening.h"
+#include "projectsmodel.h"
 #include "ptyprobe.h"
 #include "searchbenchmark.h"
 #include "sessionmodel.h"
@@ -28,12 +29,14 @@
 #include <QDBusPendingCallWatcher>
 #include <QDateTime>
 #include <QDialogButtonBox>
+#include <QDrag>
 #include <QHelpEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QProxyStyle>
 #include <QPushButton>
@@ -187,6 +190,221 @@ class WindowTests : public QObject {
     Q_OBJECT
     TestHome home;
   private slots:
+    void userProjectsMenusCaptureSourcesFromFlatAndSearchViews() {
+        QTemporaryDir data;
+        BackendProfile a{"first", "Same name", "local-unix", "/first.sock", "codex", false};
+        auto b = a;
+        b.id = "second";
+        b.socketPath = "/second.sock";
+        {
+            Store store(data.filePath("metadata.sqlite"));
+            store.save(a);
+            store.save(b);
+        }
+        Window window(data.path(), false);
+        window.show();
+        QTRY_VERIFY(window.workspaceLoaded && window.cachePending.isEmpty());
+        auto one = Session::fromThread(a.id, {{"id", "same-id"},
+                                              {"name", "Same title"},
+                                              {"cwd", "/work/one"},
+                                              {"path", "/history/one"}});
+        auto two = one;
+        two.backendId = b.id;
+        window.applySessions({one, two});
+        const auto project = window.userProjects->createProject("Daily work");
+        const auto another = window.userProjects->createProject("Another");
+        window.setFlatView(true);
+        auto first = nodeWithKey(window.tree, sessionKey(one.backendId, one.id));
+        QVERIFY(first.isValid());
+        window.tree->setCurrentIndex(nodeWithKey(window.tree, sessionKey(two.backendId, two.id)));
+        QMenu menu;
+        window.addToProjectMenu(&menu, first);
+        auto *add = menu.findChild<QMenu *>("addToProjectMenu");
+        QVERIFY(add);
+        QCOMPARE(add->actions().first()->data().toString(), project);
+        // Metadata and the selected row change while the menu is open. The
+        // destination and source remain the captured identities, not labels/rows.
+        one.title = "Renamed while open";
+        one.opened = QDateTime::currentSecsSinceEpoch();
+        window.applySessions({one});
+        window.userProjects->renameProject(project, "Renamed project");
+        add->actions().first()->trigger();
+        add->actions().first()->trigger();
+        const auto saved = window.userProjects->snapshot().projects.first();
+        QCOMPARE(saved.members.size(), 1);
+        QCOMPARE(saved.members.first().backend, a.id);
+        QCOMPARE(saved.members.first().thread, one.id);
+        QCOMPARE(saved.members.first().source, sessionSourceIdentity(a));
+        QVERIFY(window.terminal->workspace().views.isEmpty());
+        // A selected history-search result not in the normal page is retained
+        // when bookmarked, then uses the same canonical record as other views.
+        auto found = one;
+        found.id = "search-only";
+        found.title = "Older result";
+        window.searchSessions[sessionKey(found.backendId, found.id)] = found;
+        window.results->upsert(found);
+        QMenu searchMenu;
+        window.addToProjectMenu(
+            &searchMenu, window.results->sessionIndex(sessionKey(found.backendId, found.id)));
+        searchMenu.findChild<QMenu *>("addToProjectMenu")->actions().first()->trigger();
+        QVERIFY(window.sessions.contains(sessionKey(found.backendId, found.id)));
+        window.searchSessions.clear();
+        window.results->resetResults();
+        window.tabs->setCurrentIndex(int(SessionView::Projects));
+        QVERIFY(window.userProjects->sessionIndex(sessionKey(found.backendId, found.id)).isValid());
+        QVERIFY(!window.flatView->isEnabled());
+        QVERIFY(!window.autoCollapseServers->isEnabled());
+        QVERIFY(!window.scope->isVisible());
+        QCOMPARE(window.commands->collection()->action("view_projects")->shortcut(),
+                 QKeySequence("Alt+6"));
+        // The shared filter forwards sibling-only drops without sorting by recency.
+        auto *model = window.tree->model();
+        auto secondProject = nodeWithKey(window.tree, "project:" + another);
+        QScopedPointer<QMimeData> mime(model->mimeData({secondProject}));
+        QVERIFY(model->dropMimeData(mime.data(), Qt::MoveAction, 0, 0, {}));
+        QCOMPARE(model->index(0, 0).data(UserProjectRole).toString(), another);
+        QCOMPARE(window.userProjects->snapshot().projects.first().id, another);
+        window.tabs->setCurrentIndex(0);
+        QVERIFY(window.flatView->isChecked());
+        QCOMPARE(window.model->isFlat(), true);
+        QVERIFY(window.terminal->workspace().views.isEmpty());
+        window.close();
+    }
+    void userProjectsDragLifecycleDoesNotActivateOrDeleteRows() {
+        if (QGuiApplication::platformName() != "xcb")
+            QSKIP("The native drag lifecycle requires the private X11 test display.");
+        QTemporaryDir data;
+        Window window(data.path(), false);
+        window.show();
+        QTRY_VERIFY(window.workspaceLoaded && window.cachePending.isEmpty());
+        const auto first = window.userProjects->createProject("First");
+        const auto second = window.userProjects->createProject("Second");
+        window.tabs->setCurrentIndex(int(SessionView::Projects));
+        const auto before = window.userProjects->snapshot().json();
+        auto *viewport = window.tree->viewport();
+        const auto start =
+            window.tree->visualRect(nodeWithKey(window.tree, "project:" + second)).center();
+        bool started = false;
+        QTimer stop;
+        stop.setSingleShot(true);
+        connect(&stop, &QTimer::timeout, &window, [&] {
+            auto *drag = window.tree->findChild<QDrag *>();
+            started = drag && drag->mimeData()->hasFormat("application/x-archcodex-project-order");
+            QDrag::cancel();
+        });
+        QTest::mousePress(viewport, Qt::LeftButton, {}, start);
+        stop.start(100);
+        QTest::mouseMove(viewport, start + QPoint(40, 0), 10);
+        QTest::mouseRelease(viewport, Qt::LeftButton, {}, start + QPoint(40, 0));
+        QTRY_VERIFY(started);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(window.userProjects->snapshot().json(), before);
+        QCOMPARE(window.tree->model()->rowCount(), 2);
+        QVERIFY(nodeWithKey(window.tree, "project:" + first).isValid());
+        QVERIFY(window.terminal->workspace().views.isEmpty());
+        window.close();
+    }
+    void userProjectOccurrencesReuseTerminalsAndRejectChangedSources() {
+        QTemporaryDir data;
+        BackendProfile p{"first", "Main", "local-unix", "/first.sock", "codex", false};
+        auto s = Session::fromThread(p.id, {{"id", "thread"},
+                                            {"name", "Conversation"},
+                                            {"cwd", "/work/project"},
+                                            {"path", "/history/thread"}});
+        WorkspaceSnapshot workspace;
+        WorkspaceView view;
+        view.id = "retained-view";
+        view.backendId = p.id;
+        view.threadId = s.id;
+        view.cwd = s.cwd;
+        view.title = s.title;
+        view.disposition = ViewDisposition::Disconnected;
+        workspace.views = {view};
+        workspace.selected = view.id;
+        workspace.recent = {view.id};
+        {
+            Store store(data.filePath("metadata.sqlite"));
+            store.save(p);
+            store.save(s);
+            store.save(workspace);
+        }
+        QString project, direct, folder;
+        {
+            Window window(data.path(), false);
+            window.resize(1150, 760);
+            window.show();
+            QTRY_VERIFY(window.workspaceLoaded && window.cachePending.isEmpty());
+            project = window.userProjects->createProject("Daily work");
+            direct = window.userProjects->addMember(
+                project,
+                window.userProjects->reference(NodeKind::Session, p.id, s.cwd, s.id, s.title));
+            folder = window.userProjects->addMember(
+                project, window.userProjects->reference(NodeKind::Folder, p.id, s.cwd, {}));
+            const auto focused = window.terminal->currentKey();
+            QSignalSpy focus(window.terminal, &TerminalArea::sessionFocused);
+            window.tabs->setCurrentIndex(int(SessionView::Projects));
+            QCOMPARE(window.terminal->currentKey(), focused);
+            QCOMPARE(focus.count(), 0);
+            window.tree->setCurrentIndex(nodeWithKey(window.tree, "project:" + project));
+            QTest::keyClick(window.tree, Qt::Key_Return); // Expand/collapse only.
+            QCOMPARE(focus.count(), 0);
+            window.tree->expandAll();
+            const auto occurrence = "member:" + folder + ":session:" + s.id;
+            auto nested = nodeWithKey(window.tree, occurrence);
+            QVERIFY(nested.isValid());
+            window.tree->setCurrentIndex(nested);
+            window.activate(nested);
+            QCOMPARE(window.terminal->workspace().views.size(), 1);
+            QCOMPARE(window.terminal->currentKey(), sessionKey(s.backendId, s.id));
+            QCOMPARE(window.tree->currentIndex().data(KeyRole).toString(), occurrence);
+            window.setUnread(sessionKey(s.backendId, s.id), true);
+            QTRY_VERIFY(nodeWithKey(window.tree, "member:" + direct).data(UnreadRole).toBool());
+            QTRY_VERIFY(nodeWithKey(window.tree, occurrence).data(UnreadRole).toBool());
+            // Captured context actions cannot target a replacement socket even
+            // before the projection has received its queued metadata update.
+            window.sessionContextMenu(window.tree->visualRect(nested).center());
+            auto *menu = window.tree->findChild<QMenu *>("sessionContextMenu");
+            QVERIFY(menu);
+            auto *mark = menu->findChild<QAction *>("toggleUnread");
+            QVERIFY(mark && mark->isEnabled());
+            window.profiles[p.id].socketPath = "/replacement.sock";
+            mark->trigger();
+            QVERIFY(window.sessions[sessionKey(s.backendId, s.id)].unread);
+            window.activate(nested);
+            QCOMPARE(window.terminal->workspace().views.size(), 1);
+            QVERIFY(window.statusBar()->currentMessage().contains("reference is unavailable"));
+            menu->hide();
+            window.profiles[p.id] = p;
+            window.userProjects->move("member:" + folder, -1);
+            window.tree->expandAll();
+            const auto screenshots = qEnvironmentVariable("ARCHCODEX_TEST_SCREENSHOT_DIR");
+            if (!screenshots.isEmpty()) {
+                QApplication::processEvents();
+                QVERIFY(window.grab().save(screenshots + "/user-projects.png"));
+            }
+            window.close();
+        }
+        {
+            Store store(data.filePath("metadata.sqlite"));
+            const auto saved = store.userProjects();
+            QCOMPARE(saved.projects.first().members.first().id, folder);
+            QCOMPARE(saved.projects.first().members.last().id, direct);
+            store.removeBackend(p.id);
+            QCOMPARE(store.userProjects().json(), saved.json());
+        }
+        {
+            Window restored(data.path(), false);
+            restored.show();
+            QTRY_VERIFY(restored.workspaceLoaded && restored.cachePending.isEmpty());
+            restored.tabs->setCurrentIndex(int(SessionView::Projects));
+            const auto unavailable = nodeWithKey(restored.tree, "member:" + direct);
+            QVERIFY(unavailable.isValid());
+            QVERIFY(!unavailable.data(SourceValidRole).toBool());
+            restored.userProjects->removeProject(project);
+            QCOMPARE(restored.terminal->workspace().views.size(), 1);
+            restored.close();
+        }
+    }
     void flatPreferencesMenusAndTreeNavigationPersist() {
         QTemporaryDir data;
         BackendProfile p{"first", "First", "local-unix", "/unused", "codex", false};
@@ -1766,7 +1984,7 @@ class WindowTests : public QObject {
         QTest::keySequence(query, QKeySequence("Ctrl+Shift+V"));
         QCOMPARE(query->text(), "waiting");
         query->clear();
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < 6; ++i) {
             query->setFocus();
             QTest::keyClick(query, Qt::Key(Qt::Key_1 + i), Qt::AltModifier);
             QCOMPARE(tabs->currentIndex(), i);
@@ -1806,7 +2024,7 @@ class WindowTests : public QObject {
         QTest::keyClick(tree, Qt::Key_F10, Qt::ShiftModifier);
         QPointer<QMenu> menu = tree->findChild<QMenu *>("sessionContextMenu");
         QVERIFY(menu && menu->isVisible());
-        QCOMPARE(menu->actions().size(), 5);
+        QCOMPARE(menu->actions().size(), 7);
         QVERIFY(menu->actions().contains(window.flatView));
         QCOMPARE(menu->actions()[1]->text(), "Expand All");
         QVERIFY(menu->actions()[2]->isSeparator());
@@ -2664,8 +2882,9 @@ class WindowTests : public QObject {
             QCOMPARE(server("first").parent().data(KindRole).toInt(), int(NodeKind::Group));
             auto menu = menuFor(session("first"));
             QVERIFY(menu);
-            QCOMPARE(labels(menu), (QStringList{"Fork", "New", "Mark as read", "Close", "Flat view",
-                                                "Auto-collapse other servers"}));
+            QCOMPARE(labels(menu),
+                     (QStringList{"Fork", "New", "Mark as read", "Close", "Add to project",
+                                  "Flat view", "Auto-collapse other servers"}));
             QVERIFY(menu->actions()[0]->isEnabled());
             QVERIFY(menu->actions()[1]->isEnabled());
             QVERIFY(!menu->actions()[3]->isEnabled());
@@ -2674,16 +2893,19 @@ class WindowTests : public QObject {
         tree->collapse(folder("first"));
         tree->collapse(folder("second"));
         auto menu = menuFor(folder("first"));
-        QCOMPARE(labels(menu),
-                 (QStringList{"New", "Expand All", "Flat view", "Auto-collapse other servers"}));
+        QCOMPARE(labels(menu), (QStringList{"New", "Expand All", "Add to project", "Flat view",
+                                            "Auto-collapse other servers"}));
         menu->actions()[1]->trigger();
         QVERIFY(tree->isExpanded(folder("first")));
         QVERIFY(!tree->isExpanded(folder("second")));
         dispose(menu);
         for (const auto &parent : {server("first"), server("first").parent()}) {
             menu = menuFor(parent);
-            QCOMPARE(labels(menu),
-                     (QStringList{"Expand All", "Flat view", "Auto-collapse other servers"}));
+            QStringList expected{"Expand All"};
+            if (NodeKind(parent.data(KindRole).toInt()) == NodeKind::Server)
+                expected << "Add to project";
+            expected << "Flat view" << "Auto-collapse other servers";
+            QCOMPARE(labels(menu), expected);
             dispose(menu);
         }
         // The selected row differs from the right-clicked row. A preflight must
@@ -3754,7 +3976,7 @@ class WindowTests : public QObject {
             {QJsonObject{{"path", fixture.path()}, {"hostEnvironment", true}}}, {});
         auto *tree = window.findChild<QTreeView *>();
         auto *tabs = window.findChild<QTabBar *>();
-        QCOMPARE(tabs->count(), 5);
+        QCOMPARE(tabs->count(), 6);
         QTRY_COMPARE(serverNodes(tree).size(), 1);
         auto server = [&] { return serverNode(tree); };
         auto project = [&] { return tree->model()->index(0, 0, server()); };

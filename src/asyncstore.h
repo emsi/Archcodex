@@ -10,6 +10,8 @@ struct StoreSnapshot {
     QList<SessionReadState> readStates;
     WorkspaceSnapshot workspace;
     QString workspaceError;
+    UserProjects userProjects;
+    QString projectsError;
 };
 class StoreWriter;
 class AsyncStore : public QObject {
@@ -21,6 +23,7 @@ class AsyncStore : public QObject {
     void save(const Session &session);
     void save(const SessionReadState &state);
     void save(const WorkspaceSnapshot &snapshot);
+    void save(const UserProjects &projects);
     void removeBackend(const QString &id);
     // A retirement blocks later metadata saves until explicit rediscovery/cancellation.
     void retireBackend(const QString &id, quint64 token);
@@ -31,6 +34,7 @@ class AsyncStore : public QObject {
     void failed(const QString &error);
     void workspaceFailed(const QString &error);
     void workspaceSaved(const Archcodex::WorkspaceSnapshot &snapshot);
+    void projectsFailed(const QString &error);
     void backendRetired(const QString &id, quint64 token, const QString &error);
 
   private:

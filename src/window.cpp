@@ -25,6 +25,7 @@
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDrag>
 #include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -101,6 +102,19 @@ class SessionTree : public QTreeView {
     void activationRepeated();
 
   protected:
+    void startDrag(Qt::DropActions actions) override {
+        pressedSession = QModelIndex{};
+        sessionClick = false;
+        if (dragDropMode() != QAbstractItemView::InternalMove) {
+            QTreeView::startDrag(actions);
+            return;
+        }
+        // ProjectsModel performs the move itself. Do not let the view's default
+        // startDrag delete the original rows after a successful MoveAction.
+        auto *drag = new QDrag(this);
+        drag->setMimeData(model()->mimeData(selectionModel()->selectedRows()));
+        drag->exec(Qt::MoveAction); // Qt owns cleanup after the drag completes.
+    }
     void mousePressEvent(QMouseEvent *event) override {
         sessionClick = false;
         const auto index = indexAt(event->position().toPoint());
@@ -219,14 +233,20 @@ QStringList expandedKeys(QTreeView *tree, const QModelIndex &root = {}) {
 void restoreTree(QTreeView *tree, const QStringList &keys, const QString &selected) {
     auto *proxy = qobject_cast<QSortFilterProxyModel *>(tree->model());
     auto *source = qobject_cast<SessionModel *>(proxy->sourceModel());
+    auto *projects = qobject_cast<ProjectsModel *>(proxy->sourceModel());
+    const auto node = [&](const QString &key) {
+        return source     ? source->nodeIndex(key)
+               : projects ? projects->nodeIndex(key)
+                          : QModelIndex{};
+    };
     // Resolve stable keys directly instead of traversing every session and
     // performing a linear list lookup for each row.
     for (const auto &key : keys) {
-        const auto index = proxy->mapFromSource(source->nodeIndex(key));
+        const auto index = proxy->mapFromSource(node(key));
         if (index.isValid())
             tree->expand(index);
     }
-    const auto index = proxy->mapFromSource(source->nodeIndex(selected));
+    const auto index = proxy->mapFromSource(node(selected));
     if (index.isValid()) {
         tree->setCurrentIndex(index);
         for (auto parent = index.parent(); parent.isValid(); parent = parent.parent())
@@ -243,9 +263,10 @@ const QStringList viewDescriptions{
     "Sessions currently executing a turn.",
     "Unvisited updates and unresolved input or approval requests. Viewing marks updates read; "
     "unresolved requests stay until answered.",
-    "Open terminal views, including retained output from exited clients."};
+    "Open terminal views, including retained output from exited clients.",
+    "Your named collections of sessions, directories and configurations, in manual order."};
 // Persist presentation by stable identity, independently of labels and tab order.
-const QStringList viewIds{"all", "active", "running", "unread", "opened"};
+const QStringList viewIds{"all", "active", "running", "unread", "opened", "projects"};
 QString viewSettings(int tab) {
     return "projects/views/" + viewIds.at(tab) + '/';
 }
@@ -269,6 +290,15 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
     commands = new Commands(this);
     model = new SessionModel(this);
     results = new SessionModel(this);
+    userProjects = new ProjectsModel(model, this);
+    connect(userProjects, &ProjectsModel::organizationChanged, this,
+            [this](const UserProjects &value) { store->save(value); });
+    connect(store.get(), &AsyncStore::projectsFailed, this, [this](const QString &message) {
+        projectsError = message;
+        userProjects->setWritable(false);
+        updateSearchControls();
+        statusBar()->showMessage("Projects could not be saved: " + message);
+    });
     filter = new SessionFilter(this);
     filter->setSourceModel(model);
     splitter = new QSplitter(this);
@@ -305,6 +335,7 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
     tabs->addTab("Running");
     tabs->addTab("Unread");
     tabs->addTab("Opened");
+    tabs->addTab("Projects");
     for (int i = 0; i < tabs->count(); ++i)
         tabs->setTabToolTip(i, viewDescriptions[i]);
     tabs->setExpanding(false);
@@ -361,6 +392,8 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
     tree->setHeaderHidden(true);
     tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
     tree->setUniformRowHeights(true);
+    tree->setDefaultDropAction(Qt::MoveAction);
+    tree->setDragDropOverwriteMode(false);
     tree->setAnimated(false);
     tree->setAccessibleName("Projects and sessions");
     tree->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -440,6 +473,20 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
                 updateServerExpansion();
         });
     }
+    connect(userProjects, &ProjectsModel::topologyAboutToChange, this, [this] {
+        if (!changingExplorer && filter->sourceModel() == userProjects) {
+            topologyExpanded = expandedKeys(tree);
+            topologySelected = tree->currentIndex().data(KeyRole).toString();
+        }
+    });
+    connect(userProjects, &ProjectsModel::topologyChanged, this, [this] {
+        if (!changingExplorer && filter->sourceModel() == userProjects) {
+            const QSignalBlocker block(tree);
+            restoreTree(tree, topologyExpanded, topologySelected);
+            expandActivityViews();
+            updateSearchControls();
+        }
+    });
     connect(filter, &QAbstractItemModel::rowsInserted, this,
             [this](const QModelIndex &parent, int first, int last) {
                 if (changingExplorer)
@@ -451,7 +498,8 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
                     const auto key = index.data(KeyRole).toString();
                     if (kind == NodeKind::Session)
                         return;
-                    const bool root = kind == NodeKind::Group || kind == NodeKind::Server;
+                    const bool root = kind == NodeKind::Group || kind == NodeKind::Server ||
+                                      kind == NodeKind::UserProject;
                     if ((root && !seenRoots.contains(key)) ||
                         ((state.filtering || expandsByDefault(tabs->currentIndex())) &&
                          !state.navigation.collapsed.contains(key)))
@@ -713,13 +761,28 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
                                   [this] { contextualCommand("expand"); }));
     view->addSeparator();
     // Keep the stored action ID so customized Alt+4 bindings survive the rename.
-    const QStringList viewIds{"all", "active", "running", "waiting", "opened"};
+    const QStringList viewIds{"all", "active", "running", "waiting", "opened", "projects"};
     for (int i = 0; i < tabs->count(); ++i)
         view->addAction(commands->add("view_" + viewIds[i], "Show " + tabs->tabText(i), "Projects",
                                       {QKeySequence(QString("Alt+%1").arg(i + 1))}, [this, i] {
                                           tabs->setCurrentIndex(i);
                                           tree->setFocus(Qt::ShortcutFocusReason);
                                       }));
+    view->addAction(commands->add("new_user_project", "New project…", "Projects", {},
+                                  [this] { editUserProject(); }));
+    for (const int direction : {-1, 1})
+        view->addAction(commands->add(
+            direction < 0 ? "project_move_up" : "project_move_down",
+            direction < 0 ? "Move project item up" : "Move project item down", "Projects", {},
+            [this, direction] {
+                if (tabs->currentIndex() != int(SessionView::Projects))
+                    return;
+                try {
+                    userProjects->move(tree->currentIndex().data(KeyRole).toString(), direction);
+                } catch (const std::exception &e) {
+                    error(QString::fromUtf8(e.what()));
+                }
+            }));
     view->addAction(commands->add("next_unread", "Next unread session", "Projects", {}, [this] {
         QList<Session> pending;
         for (const auto &key : std::as_const(attentionKeys)) {
@@ -887,6 +950,11 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
     updateWorkspaceStatus();
     connect(
         store.get(), &AsyncStore::loaded, this, [this, connectOnStart](const StoreSnapshot &cache) {
+            projectsError = cache.projectsError;
+            if (projectsError.isEmpty())
+                userProjects->load(cache.userProjects);
+            else
+                userProjects->setWritable(false);
             for (const auto &p : cache.profiles) {
                 if (profiles.contains(p.id))
                     continue;
@@ -939,6 +1007,7 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
                         opening->request(views[id], true);
             }
             workspaceLoaded = true;
+            updateCommandAvailability();
             updateWorkspaceStatus();
             cachePending = cache.sessions;
             restoreCache(connectOnStart);
@@ -1283,11 +1352,19 @@ void Window::sessionContextMenu(const QPoint &position) {
         return;
     }
     const auto kind = static_cast<NodeKind>(index.data(KindRole).toInt());
-    const auto key = index.data(KeyRole).toString();
+    const auto occurrence = index.data(KeyRole).toString();
+    const auto key = kind == NodeKind::Session ? sessionKey(index.data(BackendRole).toString(),
+                                                            index.data(ThreadRole).toString())
+                                               : occurrence;
     const auto backend = index.data(BackendRole).toString();
     const auto thread = index.data(ThreadRole).toString();
     const auto path = index.data(PathRole).toString();
-    const bool connected = backends.value(backend) && backends[backend]->ready();
+    const auto reference =
+        tabs->currentIndex() == int(SessionView::Projects) ? occurrence : QString();
+    const auto available = [this, reference, backend, thread, path] {
+        return projectTargetAvailable(reference, backend, thread, path);
+    };
+    const bool connected = available() && backends.value(backend) && backends[backend]->ready();
     auto *menu = new QMenu(tree);
     menu->setObjectName("sessionContextMenu");
     menu->setAttribute(Qt::WA_DeleteOnClose);
@@ -1295,30 +1372,39 @@ void Window::sessionContextMenu(const QPoint &position) {
     // while a menu is open. Expand resolves its key against the current view.
     if (kind == NodeKind::Session) {
         const auto s = sessions.value(key, searchSessions.value(key));
-        auto *fork = menu->addAction("Fork", this,
-                                     [this, backend, thread] { forkSession(backend, thread); });
+        auto *fork = menu->addAction("Fork", this, [this, backend, thread, available] {
+            if (available())
+                forkSession(backend, thread);
+        });
         fork->setEnabled(connected && !thread.startsWith("new-") && !thread.isEmpty() &&
                          !s.unavailable && !pendingForks.contains(key) &&
                          (!s.contextRequired || s.executionObserved));
     }
     if (kind == NodeKind::Session || kind == NodeKind::Folder) {
-        auto *create =
-            menu->addAction("New", this, [this, backend, path] { newSession(backend, path); });
+        auto *create = menu->addAction("New", this, [this, backend, path, available] {
+            if (available())
+                newSession(backend, path);
+        });
         create->setEnabled(connected && QDir::isAbsolutePath(path) && validText(path));
     }
     if (kind == NodeKind::Session) {
         const bool unread = sessions.value(key, searchSessions.value(key)).unread;
         auto *mark = menu->addAction(unread ? "Mark as read" : "Mark as unread", this,
-                                     [this, key, unread] { setUnread(key, !unread); });
+                                     [this, key, unread, available] {
+                                         if (available())
+                                             setUnread(key, !unread);
+                                     });
         mark->setObjectName("toggleUnread");
-        mark->setEnabled(!thread.isEmpty() && !thread.startsWith("new-"));
+        mark->setEnabled(available() && !thread.isEmpty() && !thread.startsWith("new-"));
         mark->setToolTip("Read state does not dismiss an unresolved input or approval request.");
-        auto *close =
-            menu->addAction("Close", terminal, [this, key] { terminal->closeSession(key); });
-        close->setEnabled(sessions.value(key).terminalOpen);
+        auto *close = menu->addAction("Close", terminal, [this, key, available] {
+            if (available())
+                terminal->closeSession(key);
+        });
+        close->setEnabled(available() && sessions.value(key).terminalOpen);
         close->setToolTip("Close this terminal view; keep the saved conversation.");
     } else {
-        menu->addAction("Expand All", this, [this, key] {
+        menu->addAction("Expand All", this, [this, key = occurrence] {
             walkTree(filter, {}, [&](const QModelIndex &item) {
                 if (item.data(KeyRole).toString() != key)
                     return;
@@ -1327,6 +1413,10 @@ void Window::sessionContextMenu(const QPoint &position) {
             });
         });
     }
+    if (tabs->currentIndex() == int(SessionView::Projects))
+        projectActions(menu, index);
+    else
+        addToProjectMenu(menu, index);
     menu->addSeparator();
     menu->addAction(flatView);
     menu->addAction(autoCollapseServers);
@@ -1336,12 +1426,18 @@ void Window::projectsContextMenu(QWidget *widget, const QPoint &position) {
     auto *menu = new QMenu(widget);
     menu->setObjectName("projectsContextMenu");
     menu->setAttribute(Qt::WA_DeleteOnClose);
+    if (tabs->currentIndex() == int(SessionView::Projects)) {
+        menu->addAction(commands->collection()->action("new_user_project"));
+        menu->addSeparator();
+    }
     menu->addAction(flatView);
     menu->addAction(autoCollapseServers);
     menu->popup(widget->mapToGlobal(position.x() < 0 ? QPoint{} : position));
 }
 void Window::setFlatView(bool enabled) {
     const int tab = tabs->currentIndex();
+    if (tab == int(SessionView::Projects))
+        return;
     auto &state = explorer[tab];
     if (state.flat == enabled)
         return;
@@ -1362,7 +1458,8 @@ QStringList Window::navigationExpansion(int tab) const {
     return keys;
 }
 void Window::updateServerExpansion() {
-    if (!autoCollapseServers || explorer.value(tabs->currentIndex()).flat)
+    if (!autoCollapseServers || explorer.value(tabs->currentIndex()).flat ||
+        tabs->currentIndex() == int(SessionView::Projects))
         return;
     auto &state = explorer[tabs->currentIndex()];
     const bool enabled = autoCollapseServers->isChecked();
@@ -1413,6 +1510,21 @@ void Window::updateServerExpansion() {
 }
 void Window::expandActivityViews() {
     const auto &state = explorer[tabs->currentIndex()];
+    if (tabs->currentIndex() == int(SessionView::Projects)) {
+        const QSignalBlocker block(tree);
+        for (int i = 0; i < filter->rowCount(); ++i) {
+            const auto root = filter->index(i, 0);
+            tree->setExpanded(root,
+                              !state.navigation.collapsed.contains(root.data(KeyRole).toString()));
+            for (int j = 0; j < filter->rowCount(root); ++j) {
+                const auto member = filter->index(j, 0, root);
+                if (member.data(KindRole).toInt() != int(NodeKind::Session))
+                    tree->setExpanded(member, !state.navigation.collapsed.contains(
+                                                  member.data(KeyRole).toString()));
+            }
+        }
+        return;
+    }
     if (state.flat)
         return;
     if (!state.filtering && !expandsByDefault(tabs->currentIndex()))
@@ -2295,6 +2407,7 @@ void Window::presentProfile(const BackendProfile &p, const QString &label, const
         source->backendName(p.id, label.isEmpty() ? serverTreeLabel(p) : label);
         source->backendDetails(p.id, serverDetails(p));
     }
+    userProjects->setProfile(p);
 }
 void Window::terminalFocused(const QString &key) {
     updateViewedSession(true);
@@ -2323,7 +2436,11 @@ void Window::syncCurrentSession() {
     if (key.isEmpty())
         return;
     const auto *source = qobject_cast<SessionModel *>(filter->sourceModel());
-    const auto index = source ? filter->mapFromSource(source->sessionIndex(key)) : QModelIndex{};
+    const auto index = source ? filter->mapFromSource(source->sessionIndex(key))
+                       : filter->sourceModel() == userProjects
+                           ? filter->mapFromSource(userProjects->sessionIndex(
+                                 key, tree->currentIndex().data(KeyRole).toString()))
+                           : QModelIndex{};
     if (!index.isValid()) {
         tree->selectionModel()->clear();
         return; // Keep the user's tab/query/scope; the terminal header identifies it.
@@ -2420,9 +2537,14 @@ Window::CommandTarget Window::commandTarget() const {
         return *paletteTarget;
     if (projectsContext) {
         const auto index = tree->currentIndex();
-        return {index.data(BackendRole).toString(), index.data(ThreadRole).toString(),
-                index.data(PathRole).toString(), index.data(KeyRole).toString(),
-                static_cast<NodeKind>(index.data(KindRole).toInt())};
+        const auto key = index.data(SessionKeyRole).toString();
+        return {index.data(BackendRole).toString(),
+                index.data(ThreadRole).toString(),
+                index.data(PathRole).toString(),
+                key.isEmpty() ? index.data(KeyRole).toString() : key,
+                static_cast<NodeKind>(index.data(KindRole).toInt()),
+                tabs->currentIndex() == int(SessionView::Projects) ? index.data(KeyRole).toString()
+                                                                   : QString()};
     }
     const auto session = terminal->currentSession();
     return {session.backendId, session.id, session.cwd, terminal->currentKey(), NodeKind::Session};
@@ -2430,7 +2552,9 @@ Window::CommandTarget Window::commandTarget() const {
 void Window::updateCommandAvailability() {
     const auto target = commandTarget();
     const auto session = sessions.value(target.key, searchSessions.value(target.key));
-    const bool ready = backends.value(target.backend) && backends[target.backend]->ready();
+    const bool ready =
+        backends.value(target.backend) && backends[target.backend]->ready() &&
+        projectTargetAvailable(target.occurrence, target.backend, target.thread, target.path);
     const auto enable = [this](const QString &id, bool enabled) {
         if (auto *action = commands->collection()->action(id))
             action->setEnabled(enabled);
@@ -2445,9 +2569,17 @@ void Window::updateCommandAvailability() {
     enable("close_terminal", !terminal->currentKey().isEmpty());
     enable("terminal_find", !terminal->currentKey().isEmpty());
     enable("terminal_print", !terminal->currentKey().isEmpty());
+    enable("new_user_project", userProjects->isWritable());
+    for (const int direction : {-1, 1})
+        enable(direction < 0 ? "project_move_up" : "project_move_down",
+               projectsContext && tabs->currentIndex() == int(SessionView::Projects) &&
+                   userProjects->canMove(target.occurrence, direction));
 }
 void Window::contextualCommand(const QString &name) {
     const auto target = commandTarget();
+    if (name != "expand" &&
+        !projectTargetAvailable(target.occurrence, target.backend, target.thread, target.path))
+        return;
     if (name == "new")
         newSession(target.backend, target.path);
     else if (name == "fork")
@@ -2456,7 +2588,8 @@ void Window::contextualCommand(const QString &name) {
         restartTerminal(sessions.value(target.key));
     else if (name == "expand" && !explorer.value(tabs->currentIndex()).flat)
         walkTree(filter, {}, [&](const QModelIndex &index) {
-            if (index.data(KeyRole).toString() == target.key) {
+            if (index.data(KeyRole).toString() ==
+                (target.occurrence.isEmpty() ? target.key : target.occurrence)) {
                 tree->expand(index);
                 walkTree(filter, index, [this](const QModelIndex &child) { tree->expand(child); });
             }
@@ -2714,6 +2847,7 @@ void Window::removeConnection(const QString &id) {
         connectionReady.remove(id);
         more.remove(id);
         model->removeBackend(id);
+        userProjects->removeProfile(id);
         results->removeBackend(id);
         for (auto it = sessions.begin(); it != sessions.end();)
             if (it->backendId == id)
@@ -2897,6 +3031,7 @@ void Window::forgetConnection(const QString &id) {
             else
                 ++it;
     model->removeBackend(id);
+    userProjects->removeProfile(id);
     results->removeBackend(id);
     refreshNames();
     updateSearchSummary();
@@ -3085,6 +3220,14 @@ void Window::activate(const QModelIndex &index) {
     if (id.isEmpty())
         return;
     const auto backend = index.data(BackendRole).toString();
+    if (tabs->currentIndex() == int(SessionView::Projects) &&
+        !projectTargetAvailable(index.data(KeyRole).toString(), backend, id,
+                                index.data(PathRole).toString())) {
+        statusBar()->showMessage(
+            "This project reference is unavailable. Reconnect its source or use Repair reference…",
+            10000);
+        return;
+    }
     activateSession(backend, id);
 }
 void Window::activateSession(const QString &backend, const QString &id, bool requireConnected) {
@@ -3142,6 +3285,12 @@ void Window::endFiltering() {
 }
 bool Window::captureScope() {
     auto &state = explorer[tabs->currentIndex()];
+    if (tabs->currentIndex() == int(SessionView::Projects)) {
+        state.selection = {};
+        state.scopeIndex = 0;
+        state.scopeCaptured = false;
+        return true;
+    }
     state.selection.scoped = state.scopeIndex == 1;
     if (!state.selection.scoped) {
         state.selection.backends.clear();
@@ -3206,16 +3355,29 @@ void Window::showExplorer(bool preserveSelection) {
     const QSignalBlocker block(tree);
     const auto &state = explorer[tabs->currentIndex()];
     const QSignalBlocker actionBlock(flatView);
-    flatView->setChecked(state.flat);
-    autoCollapseServers->setEnabled(!state.flat);
-    filter->setSourceModel(showingSearch() ? results : model);
-    filter->setView(static_cast<SessionView>(tabs->currentIndex()),
-                    tabs->currentIndex() != int(SessionView::All) && state.filtering
-                        ? state.selection
-                        : SessionQuery{},
-                    state.flat);
-    tree->setRootIsDecorated(!state.flat);
-    tree->setItemsExpandable(!state.flat);
+    const bool projects = tabs->currentIndex() == int(SessionView::Projects);
+    flatView->setEnabled(!projects);
+    flatView->setChecked(!projects && state.flat);
+    autoCollapseServers->setEnabled(!projects && !state.flat);
+    userProjects->setActive(false);
+    if (projects) {
+        filter->setSourceModel(userProjects);
+        filter->sort(-1);
+        userProjects->setQuery(state.query);
+        userProjects->setActive(true);
+    } else {
+        filter->setSourceModel(showingSearch() ? results : model);
+        filter->sort(0, Qt::DescendingOrder);
+        filter->setView(static_cast<SessionView>(tabs->currentIndex()),
+                        tabs->currentIndex() != int(SessionView::All) && state.filtering
+                            ? state.selection
+                            : SessionQuery{},
+                        state.flat);
+    }
+    tree->setDragDropMode(projects ? QAbstractItemView::InternalMove
+                                   : QAbstractItemView::NoDragDrop);
+    tree->setRootIsDecorated(projects || !state.flat);
+    tree->setItemsExpandable(projects || !state.flat);
     tree->collapseAll();
     tree->setCurrentIndex({});
     restoreTree(tree, state.navigation.expanded, state.navigation.selected);
@@ -3231,6 +3393,8 @@ void Window::showExplorer(bool preserveSelection) {
 }
 void Window::updateSearchControls() {
     const bool all = tabs->currentIndex() == int(SessionView::All);
+    const bool projects = tabs->currentIndex() == int(SessionView::Projects);
+    scope->setVisible(!projects);
     searchBox->setPlaceholderText(all ? "Search conversation text — Enter"
                                       : "Filter titles, paths and session IDs");
     searchBox->setAccessibleName(all ? "Search conversations" : "Filter cached sessions");
@@ -3251,7 +3415,8 @@ void Window::updateSearchControls() {
     if (!showingSearch())
         closeSearchDetails();
     if (!all && state.filtering) {
-        const auto count = model->visibleSessionCount();
+        const auto count =
+            projects ? userProjects->visibleSessionCount() : model->visibleSessionCount();
         searchNotice->setText(
             state.selection.scoped && !state.scopeCaptured
                 ? "Select a host group, server, folder or session, then choose the selected scope "
@@ -3261,6 +3426,22 @@ void Window::updateSearchControls() {
                       .arg(state.selection.scoped ? " · Scope: " + state.scopeLabel : QString()));
         searchNotice->setAccessibleName(searchNotice->fullText());
         searchNotice->setToolTip("<p>" + searchNotice->fullText().toHtmlEscaped() + "</p>");
+    }
+    if (projects) {
+        searchBox->setPlaceholderText("Filter projects, sources, titles and paths");
+        searchBox->setAccessibleName("Filter user projects");
+        searchBox->setToolTip("Filter saved projects and cached session metadata. Membership and "
+                              "manual order are retained.");
+        if (!projectsError.isEmpty() || userProjects->snapshot().projects.isEmpty()) {
+            searchFeedback->show();
+            searchNotice->show();
+            searchNotice->setText(projectsError.isEmpty()
+                                      ? "Create a project here, or use Add to project on a "
+                                        "session, directory or configuration."
+                                      : "Projects storage needs attention: " + projectsError);
+            searchNotice->setToolTip(searchNotice->fullText());
+            searchNotice->setAccessibleName(searchNotice->fullText());
+        }
     }
 }
 void Window::search() {

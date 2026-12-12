@@ -50,6 +50,11 @@ struct Project {
     QString path;
     QString name;
 };
+struct SessionSourceLabel {
+    QString location, type, configuration, identity;
+    bool operator==(const SessionSourceLabel &) const = default;
+    QString caption(bool showType) const;
+};
 struct Session {
     QString backendId;
     QString id;

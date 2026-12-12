@@ -301,6 +301,15 @@ QString serverConfigurationName(const BackendProfile &p) {
     }
     return label;
 }
+QString SessionSourceLabel::caption(bool showType) const {
+    QStringList parts;
+    if (!location.isEmpty())
+        parts << location;
+    if (showType && !type.isEmpty())
+        parts << type;
+    parts << configuration;
+    return parts.join(" · ");
+}
 QString serverLabel(const BackendProfile &p) {
     if (!p.discovered)
         return p.name;

@@ -5,6 +5,7 @@
 #include "discovery.h"
 #include "hostconnection.h"
 #include "hosts.h"
+#include "projectsmodel.h"
 #include "sessionmodel.h"
 #include "store.h"
 #include <QMainWindow>
@@ -23,6 +24,7 @@ class QSplitter;
 class QToolButton;
 class QDialog;
 class QAction;
+class QMenu;
 class KSqueezedTextLabel;
 class WindowTests;
 namespace Archcodex {
@@ -132,6 +134,15 @@ class Window : public QMainWindow {
     bool globalSearchActive = false, storageFailed = false;
     bool changingExplorer = false;
     SessionModel *model, *results;
+    ProjectsModel *userProjects;
+    QString projectsError;
+    void addToProjectMenu(QMenu *menu, const QModelIndex &index);
+    void projectActions(QMenu *menu, const QModelIndex &index);
+    void editUserProject(const QString &id = {});
+    void addProjectReference(const QString &project, const ProjectMember &member);
+    void repairProjectMember(const QString &id);
+    bool projectTargetAvailable(const QString &occurrence, const QString &backend,
+                                const QString &thread, const QString &path) const;
     SessionFilter *filter;
     QTreeView *tree;
     QTabBar *tabs;
@@ -174,6 +185,7 @@ class Window : public QMainWindow {
     struct CommandTarget {
         QString backend, thread, path, key;
         NodeKind kind = NodeKind::Group;
+        QString occurrence = {};
     };
     std::optional<CommandTarget> paletteTarget;
     CommandTarget commandTarget() const;
