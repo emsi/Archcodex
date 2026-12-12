@@ -306,7 +306,7 @@ QString serverLabel(const BackendProfile &p) {
         return p.name;
     if (p.isContainer())
         return ("myCodex · " + p.identity["containerName"].toString() + " · " +
-                (p.sshHost.isEmpty() ? "This computer" : p.sshHost) + " · " +
+                (p.sshHost.isEmpty() ? "Local" : p.sshHost) + " · " +
                 p.identity["stateMode"].toString("Unknown storage"))
             .left(150);
     auto label = serverConfigurationName(p);

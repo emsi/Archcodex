@@ -76,7 +76,7 @@ UpdateDialog::UpdateDialog(Updater *updater, const QString &version, QWidget *pa
                 "Version " + available + " is available.\n\n" +
                 (updater->installReason().isEmpty()
                      ? QString(
-                           "Download and Install updates your per-user Flatpak on this computer. "
+                           "Download and Install updates your local per-user Flatpak installation. "
                            "You can keep working and restart when ready. Flatpak may also download "
                            "required runtimes.")
                      : updater->installReason());

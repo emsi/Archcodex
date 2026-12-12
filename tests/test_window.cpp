@@ -187,6 +187,216 @@ class WindowTests : public QObject {
     Q_OBJECT
     TestHome home;
   private slots:
+    void flatPreferencesMenusAndTreeNavigationPersist() {
+        QTemporaryDir data;
+        BackendProfile p{"first", "First", "local-unix", "/unused", "codex", false};
+        auto other = p;
+        other.id = "second";
+        other.name = "Second";
+        {
+            Store store(data.filePath("metadata.sqlite"));
+            store.save(p);
+            store.save(other);
+        }
+        QString collapsed;
+        const QList<bool> choices{true, false, true, true, false};
+        {
+            Window window(data.path(), false);
+            window.show();
+            QTRY_VERIFY(window.workspaceLoaded && window.cachePending.isEmpty());
+            for (const auto &profile : {p, other}) {
+                auto s = Session::fromThread(profile.id, {{"id", "thread"},
+                                                          {"name", "Example"},
+                                                          {"cwd", "/work/project"},
+                                                          {"path", "/saved"}});
+                window.applySessions({s});
+                window.setUnread(sessionKey(profile.id, s.id), true);
+            }
+            window.tree->expandAll();
+            const auto first = nodeWithKey(window.tree, sessionKey(p.id, "thread"));
+            collapsed = first.parent().data(KeyRole).toString();
+            window.tree->collapse(first.parent());
+            const auto key = sessionKey(other.id, "thread");
+            window.tree->setCurrentIndex(nodeWithKey(window.tree, key));
+            const auto expanded = window.navigationExpansion(0);
+            window.flatView->trigger();
+            QVERIFY(window.flatView->isChecked());
+            QCOMPARE(window.filter->rowCount(), 2);
+            QVERIFY(!window.tree->rootIsDecorated());
+            QVERIFY(!window.autoCollapseServers->isEnabled());
+            QCOMPARE(window.navigationExpansion(0), expanded);
+            QCOMPARE(window.tree->currentIndex().data(KeyRole).toString(), key);
+            QVERIFY(window.sessions[key].unread);
+            QVERIFY(window.terminal->workspace().views.isEmpty());
+            for (auto *widget : {static_cast<QWidget *>(window.tabs),
+                                 window.findChild<QWidget *>("projectsHeading"),
+                                 static_cast<QWidget *>(window.tree)}) {
+                widget->customContextMenuRequested(QPoint(-1, -1));
+                auto *menu = window.findChild<QMenu *>("projectsContextMenu");
+                QVERIFY(menu && menu->actions().contains(window.flatView));
+                QVERIFY(window.flatView->isChecked());
+                delete menu;
+            }
+            QTest::keyClick(window.tree, Qt::Key_Menu);
+            auto *menu = window.findChild<QMenu *>("sessionContextMenu");
+            QVERIFY(menu && menu->actions().contains(window.flatView));
+            delete menu;
+            window.flatView->setChecked(false);
+            QVERIFY(!window.tree->isExpanded(nodeWithKey(window.tree, collapsed)));
+            QCOMPARE(window.tree->currentIndex().data(KeyRole).toString(), key);
+            for (int tab = 0; tab < choices.size(); ++tab) {
+                window.tabs->setCurrentIndex(tab);
+                QVERIFY(!window.flatView->isChecked());
+                window.flatView->setChecked(choices[tab]);
+            }
+            for (int tab = 0; tab < choices.size(); ++tab) {
+                window.tabs->setCurrentIndex(tab);
+                QCOMPARE(window.flatView->isChecked(), choices[tab]);
+                QCOMPARE(window.model->isFlat(), choices[tab]);
+                QCOMPARE(window.autoCollapseServers->isEnabled(), !choices[tab]);
+            }
+            window.tabs->setCurrentIndex(0);
+            window.close();
+        }
+        QVERIFY(Worker::finishPending());
+        Window reopened(data.path(), false);
+        QTRY_VERIFY(reopened.workspaceLoaded && reopened.cachePending.isEmpty());
+        for (int tab = 0; tab < choices.size(); ++tab) {
+            reopened.tabs->setCurrentIndex(tab);
+            QCOMPARE(reopened.flatView->isChecked(), choices[tab]);
+        }
+        reopened.tabs->setCurrentIndex(0);
+        reopened.flatView->setChecked(false);
+        QVERIFY(!reopened.tree->isExpanded(nodeWithKey(reopened.tree, collapsed)));
+        reopened.close();
+    }
+    void flatSearchTogglesPreserveScopeFocusAndCancellation() {
+        QTemporaryDir data;
+        Fixture fixture;
+        PtyProbe probe;
+        QVERIFY(probe.install());
+        auto p = fixture.profile();
+        p.executable = probe.executable();
+        {
+            Store store(data.filePath("metadata.sqlite"));
+            store.save(p);
+        }
+        Window window(data.path(), false);
+        window.show();
+        window.activateWindow();
+        QTRY_VERIFY(window.workspaceLoaded);
+        auto *backend = window.backends[p.id];
+        backend->connectServer();
+        QTRY_VERIFY(backend->ready());
+        const auto key = sessionKey(p.id, "thread-1");
+        QTRY_VERIFY(window.sessions.contains(key));
+        QString error;
+        QVERIFY2(window.terminal->open(p, window.sessions[key], &error), qPrintable(error));
+        window.tree->setCurrentIndex(nodeWithKey(window.tree, key));
+        window.scope->setCurrentIndex(1);
+        window.searchBox->setText("needle");
+        window.search();
+        QTRY_VERIFY(window.searching.isEmpty());
+        QCOMPARE(window.results->visibleSessionCount(), 2);
+        const auto selected = sessionKey(p.id, "first");
+        window.tree->setCurrentIndex(nodeWithKey(window.tree, selected));
+        window.terminal->focusCurrent();
+        window.setUnread(key, true);
+        auto *focus = QApplication::focusWidget();
+        const auto token = window.searchToken;
+        const auto methods = fixture.methods;
+        const auto scope = window.explorer[0].selection;
+        QSignalSpy focused(window.terminal, &TerminalArea::sessionFocused);
+        for (bool flat : {true, false, true}) {
+            window.flatView->setChecked(flat);
+            QCOMPARE(window.results->isFlat(), flat);
+            QCOMPARE(window.results->visibleSessionCount(), 2);
+            QCOMPARE(window.tree->currentIndex().data(KeyRole).toString(), selected);
+            QCOMPARE(window.searchBox->text(), "needle");
+            QCOMPARE(window.scope->currentIndex(), 1);
+            QVERIFY(window.explorer[0].selection == scope);
+            QCOMPARE(window.searchToken, token);
+            QCOMPARE(QApplication::focusWidget(), focus);
+            QVERIFY(window.sessions[key].unread);
+            QVERIFY(focused.isEmpty());
+            QCOMPARE(window.terminal->workspace().views.size(), 1);
+        }
+        QCOMPARE(fixture.methods, methods);
+        fixture.delaySearch = true;
+        window.searchBox->setText("another query");
+        window.search();
+        QTRY_COMPARE(fixture.searchIds.size(), 3);
+        const auto pending = fixture.searchIds.last();
+        window.flatView->setChecked(false);
+        window.flatView->setChecked(true);
+        QCOMPARE(fixture.searchIds.size(), 3);
+        window.searchBox->clear();
+        QVERIFY(!window.globalSearchActive);
+        fixture.reply(pending,
+                      {{"data", QJsonArray{QJsonObject{{"thread", fixture.thread("stale")}}}},
+                       {"nextCursor", QJsonValue::Null}});
+        QTest::qWait(30);
+        QVERIFY(window.searchSessions.isEmpty());
+        QVERIFY(window.model->isFlat());
+        QVERIFY(!window.model->sessionIndex(sessionKey(p.id, "stale")).isValid());
+        window.close();
+    }
+    void flatSourceLabelsAndSettingsKeepInstanceDistinctions() {
+        QTemporaryDir data;
+        Window window(data.path(), false);
+        QTRY_VERIFY(window.workspaceLoaded);
+        for (const auto &id : {"first", "second"}) {
+            BackendProfile p{id, "Container", "mycodex", "/unused", "codex", false};
+            p.discovered = true;
+            p.sshHost = "watson";
+            p.discoveryHost = "watson";
+            p.identity = {{"containerName", "kotlintest-codex"},
+                          {"dockerHost", "watson"},
+                          {"hostUser", "emsi"}};
+            window.profiles[p.id] = p;
+        }
+        window.refreshNames();
+        window.flatView->setChecked(true);
+        auto s = Session::fromThread("second", {{"id", "session"},
+                                                {"name", "kredentials sweep"},
+                                                {"cwd", "/work"},
+                                                {"path", "/saved"}});
+        window.applySessions({s});
+        const auto key = sessionKey(s.backendId, s.id);
+        window.setUnread(key, true);
+        QCOMPARE(window.model->sessionIndex(key).data().toString(),
+                 "watson · kotlintest-codex (2) — kredentials sweep · History only");
+        QVERIFY(window.model->sessionIndex(key)
+                    .data(Qt::ToolTipRole)
+                    .toString()
+                    .contains("emsi@watson"));
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<SettingsDialog *>();
+            QVERIFY(dialog);
+            auto *box = dialog->findChild<QCheckBox *>("flatShowBackendType");
+            QVERIFY(box && !box->isChecked());
+            box->setChecked(true);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        });
+        window.showSettings();
+        QCOMPARE(window.model->sessionIndex(key).data().toString(),
+                 "watson · myCodex · kotlintest-codex (2) — kredentials sweep · History only");
+        window.flatView->setChecked(false);
+        QCOMPARE(window.model->nodeIndex("server:second").data().toString(),
+                 "myCodex · kotlintest-codex (2) (1)");
+        window.close();
+        QSettings settings(data.filePath("window.ini"), QSettings::IniFormat);
+        QVERIFY(settings.value("projects/flatShowBackendType").toBool());
+        Window reopened(data.path(), false);
+        QTRY_VERIFY(reopened.workspaceLoaded);
+        QTimer::singleShot(0, &reopened, [&] {
+            auto *dialog = reopened.findChild<SettingsDialog *>();
+            QVERIFY(dialog->findChild<QCheckBox *>("flatShowBackendType")->isChecked());
+            dialog->reject();
+        });
+        reopened.showSettings();
+        reopened.close();
+    }
     void unreadEventsPersistWithoutNotificationsAndIgnoreLateDelivery() {
         QTemporaryDir data;
         Fixture fixture;
@@ -246,7 +456,13 @@ class WindowTests : public QObject {
         Store store(data.filePath("metadata.sqlite"));
         QVERIFY(store.readStates().isEmpty());
     }
+    void unreadVisitsRequireAVisibleClientAndContextMenuTogglesOneAction_data() {
+        QTest::addColumn<bool>("flat");
+        QTest::newRow("tree") << false;
+        QTest::newRow("flat") << true;
+    }
     void unreadVisitsRequireAVisibleClientAndContextMenuTogglesOneAction() {
+        QFETCH(bool, flat);
         QTemporaryDir data;
         Fixture fixture;
         PtyProbe probe;
@@ -259,6 +475,9 @@ class WindowTests : public QObject {
             store.save(p);
         }
         Window window(data.path(), false);
+        for (auto &state : window.explorer)
+            state.flat = flat;
+        window.showExplorer();
         window.show();
         window.activateWindow();
         QTRY_VERIFY(window.workspaceLoaded && window.isActiveWindow());
@@ -625,12 +844,16 @@ class WindowTests : public QObject {
     }
     void largeSearchPerformance_data() {
         QTest::addColumn<int>("delay");
-        QTest::newRow("rapid") << 0;
-        QTest::newRow("delayed") << 40;
+        QTest::addColumn<bool>("flat");
+        QTest::newRow("rapid") << 0 << false;
+        QTest::newRow("delayed") << 40 << false;
+        QTest::newRow("flat-rapid") << 0 << true;
+        QTest::newRow("flat-delayed") << 40 << true;
     }
     void largeSearchPerformance() {
         QFETCH(int, delay);
-        runSearchBenchmark(delay);
+        QFETCH(bool, flat);
+        runSearchBenchmark(delay, {}, flat);
     }
     void searchWorkloads_data() {
         QTest::addColumn<QString>("shape");
@@ -646,11 +869,15 @@ class WindowTests : public QObject {
     }
     void singleClickOpensOnce_data() {
         QTest::addColumn<bool>("singleClickStyle");
-        QTest::newRow("desktop-double-click") << false;
-        QTest::newRow("desktop-single-click") << true;
+        QTest::addColumn<bool>("flat");
+        QTest::newRow("desktop-double-click") << false << false;
+        QTest::newRow("desktop-single-click") << true << false;
+        QTest::newRow("flat-double-click") << false << true;
+        QTest::newRow("flat-single-click") << true << true;
     }
     void singleClickOpensOnce() {
         QFETCH(bool, singleClickStyle);
+        QFETCH(bool, flat);
         PtyProbe probe;
         QVERIFY(probe.install());
         Fixture fixture;
@@ -663,6 +890,7 @@ class WindowTests : public QObject {
         }
         Window window(data.path(), false);
         window.resize(1100, 700);
+        window.flatView->setChecked(flat);
         window.show();
         window.activateWindow();
         QVERIFY(QTest::qWaitForWindowExposed(&window));
@@ -678,8 +906,11 @@ class WindowTests : public QObject {
         QTRY_VERIFY(nodeWithKey(tree, key).isValid());
         QTRY_VERIFY(backend->ready());
         tree->expandAll();
-        const auto folder = nodeWithKey(tree, key).parent();
-        QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualRect(folder).center());
+        if (!flat) {
+            const auto folder = nodeWithKey(tree, key).parent();
+            QTest::mouseClick(tree->viewport(), Qt::LeftButton, {},
+                              tree->visualRect(folder).center());
+        }
         QVERIFY(area->workspace().views.isEmpty());
         fixture.delayRead = true;
         const auto reads = fixture.readIds.size();
@@ -732,7 +963,13 @@ class WindowTests : public QObject {
         QVERIFY(area->isAncestorOf(QApplication::focusWidget()));
         window.close();
     }
+    void selectionFollowsDisplayedSession_data() {
+        QTest::addColumn<bool>("flat");
+        QTest::newRow("tree") << false;
+        QTest::newRow("flat") << true;
+    }
     void selectionFollowsDisplayedSession() {
+        QFETCH(bool, flat);
         PtyProbe probe;
         QVERIFY(probe.install());
         QTemporaryDir data;
@@ -747,6 +984,9 @@ class WindowTests : public QObject {
         }
         Window window(data.path(), false);
         window.resize(1100, 700);
+        for (auto &state : window.explorer)
+            state.flat = flat;
+        window.showExplorer();
         window.show();
         window.activateWindow();
         QVERIFY(QTest::qWaitForWindowExposed(&window));
@@ -1566,7 +1806,8 @@ class WindowTests : public QObject {
         QTest::keyClick(tree, Qt::Key_F10, Qt::ShiftModifier);
         QPointer<QMenu> menu = tree->findChild<QMenu *>("sessionContextMenu");
         QVERIFY(menu && menu->isVisible());
-        QCOMPARE(menu->actions().size(), 4);
+        QCOMPARE(menu->actions().size(), 5);
+        QVERIFY(menu->actions().contains(window.flatView));
         QCOMPARE(menu->actions()[1]->text(), "Expand All");
         QVERIFY(menu->actions()[2]->isSeparator());
         QCOMPARE(menu->actions().last(), window.autoCollapseServers);
@@ -2315,14 +2556,16 @@ class WindowTests : public QObject {
                 widget->customContextMenuRequested(QPoint(-1, -1));
                 auto *menu = window.findChild<QMenu *>("projectsContextMenu");
                 QVERIFY(menu);
-                QCOMPARE(menu->actions(), QList<QAction *>{window.autoCollapseServers});
+                QCOMPARE(menu->actions(),
+                         (QList<QAction *>{window.flatView, window.autoCollapseServers}));
                 delete menu;
             }
             window.tree->setCurrentIndex({});
             QTest::keyClick(window.tree, Qt::Key_Menu);
             auto *keyboardMenu = window.findChild<QMenu *>("projectsContextMenu");
             QVERIFY(keyboardMenu);
-            QCOMPARE(keyboardMenu->actions(), QList<QAction *>{window.autoCollapseServers});
+            QCOMPARE(keyboardMenu->actions(),
+                     (QList<QAction *>{window.flatView, window.autoCollapseServers}));
             delete keyboardMenu;
             for (const auto &profile : {p, other}) {
                 auto s = Session::fromThread(
@@ -2421,7 +2664,7 @@ class WindowTests : public QObject {
             QCOMPARE(server("first").parent().data(KindRole).toInt(), int(NodeKind::Group));
             auto menu = menuFor(session("first"));
             QVERIFY(menu);
-            QCOMPARE(labels(menu), (QStringList{"Fork", "New", "Mark as read", "Close",
+            QCOMPARE(labels(menu), (QStringList{"Fork", "New", "Mark as read", "Close", "Flat view",
                                                 "Auto-collapse other servers"}));
             QVERIFY(menu->actions()[0]->isEnabled());
             QVERIFY(menu->actions()[1]->isEnabled());
@@ -2431,14 +2674,16 @@ class WindowTests : public QObject {
         tree->collapse(folder("first"));
         tree->collapse(folder("second"));
         auto menu = menuFor(folder("first"));
-        QCOMPARE(labels(menu), (QStringList{"New", "Expand All", "Auto-collapse other servers"}));
+        QCOMPARE(labels(menu),
+                 (QStringList{"New", "Expand All", "Flat view", "Auto-collapse other servers"}));
         menu->actions()[1]->trigger();
         QVERIFY(tree->isExpanded(folder("first")));
         QVERIFY(!tree->isExpanded(folder("second")));
         dispose(menu);
         for (const auto &parent : {server("first"), server("first").parent()}) {
             menu = menuFor(parent);
-            QCOMPARE(labels(menu), (QStringList{"Expand All", "Auto-collapse other servers"}));
+            QCOMPARE(labels(menu),
+                     (QStringList{"Expand All", "Flat view", "Auto-collapse other servers"}));
             dispose(menu);
         }
         // The selected row differs from the right-clicked row. A preflight must
@@ -2640,7 +2885,7 @@ class WindowTests : public QObject {
         QCOMPARE(restored.hosts["remote"].json(), replacement.json());
         restored.close();
     }
-    void thisComputerCannotBeDisabledOrRemoved() {
+    void localHostCannotBeDisabledOrRemoved() {
         TestHome home;
         QTemporaryDir data;
         Window window(data.path(), false);
@@ -2771,8 +3016,8 @@ class WindowTests : public QObject {
                                                             : QString("myCodex · project"));
             }
         }
-        QCOMPARE(labels, (QSet<QString>{"This Computer · alice@workstation",
-                                        "ssh-alias · remote-machine"}));
+        QCOMPARE(labels,
+                 (QSet<QString>{"Local · alice@workstation", "ssh-alias · remote-machine"}));
         const auto screenshots = qEnvironmentVariable("ARCHCODEX_TEST_SCREENSHOT_DIR");
         for (const auto tab : {0, 3, 2}) {
             for (auto *backend : window.findChildren<Backend *>())

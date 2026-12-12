@@ -205,6 +205,8 @@ void walkContainers(QAbstractItemModel *model, const QModelIndex &parent,
 }
 QStringList expandedKeys(QTreeView *tree, const QModelIndex &root = {}) {
     QStringList keys;
+    if (!tree->rootIsDecorated())
+        return keys;
     const auto capture = [&](const QModelIndex &index) {
         if (tree->isExpanded(index))
             keys << index.data(KeyRole).toString();
@@ -242,6 +244,11 @@ const QStringList viewDescriptions{
     "Unvisited updates and unresolved input or approval requests. Viewing marks updates read; "
     "unresolved requests stay until answered.",
     "Open terminal views, including retained output from exited clients."};
+// Persist presentation by stable identity, independently of labels and tab order.
+const QStringList viewIds{"all", "active", "running", "unread", "opened"};
+QString viewSettings(int tab) {
+    return "projects/views/" + viewIds.at(tab) + '/';
+}
 } // namespace
 Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(directory) {
     localUser = qEnvironmentVariable("USER", "Local user");
@@ -415,16 +422,17 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
                 return;
             const QSignalBlocker block(tree);
             restoreTree(tree, topologyExpanded, topologySelected);
-            walkContainers(filter, {}, [&](const QModelIndex &root) {
-                const auto kind = static_cast<NodeKind>(root.data(KindRole).toInt());
-                if (kind != NodeKind::Group && kind != NodeKind::Server)
-                    return;
-                const auto key = root.data(KeyRole).toString();
-                if (!seenRoots.contains(key)) {
-                    tree->expand(root);
-                    seenRoots.insert(key);
-                }
-            });
+            if (!source->isFlat())
+                walkContainers(filter, {}, [&](const QModelIndex &root) {
+                    const auto kind = static_cast<NodeKind>(root.data(KindRole).toInt());
+                    if (kind != NodeKind::Group && kind != NodeKind::Server)
+                        return;
+                    const auto key = root.data(KeyRole).toString();
+                    if (!seenRoots.contains(key)) {
+                        tree->expand(root);
+                        seenRoots.insert(key);
+                    }
+                });
             expandActivityViews();
             if (source != results)
                 syncCurrentSession(); // Search pages preserve browsing/scroll position.
@@ -602,6 +610,19 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
     hideUnsaved->setObjectName("hideUnsavedSessions");
     hideUnsaved->setCheckable(true);
     QSettings settings(directory + "/window.ini", QSettings::IniFormat);
+    for (int tab = 0; tab < viewIds.size(); ++tab) {
+        auto &state = explorer[tab];
+        const auto prefix = viewSettings(tab);
+        state.flat = settings.value(prefix + "flat", false).toBool();
+        state.navigation.saved = settings.contains(prefix + "expanded");
+        state.navigation.expanded =
+            settings.value(prefix + "expanded", settings.value("expanded")).toStringList();
+        const auto collapsed = settings.value(prefix + "collapsed").toStringList();
+        state.navigation.collapsed = QSet<QString>(collapsed.begin(), collapsed.end());
+    }
+    const bool showType = settings.value("projects/flatShowBackendType", false).toBool();
+    model->setShowBackendType(showType);
+    results->setShowBackendType(showType);
     configuredLocalCodex = settings.value("application/localCodexExecutable").toString();
     notifications = new Notifications(this);
     notifications->setEnabled(settings.value("notifications/enabled", true).toBool());
@@ -632,6 +653,14 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
         if (globalSearchActive)
             updateSearchSummary();
     });
+    flatView = view->addAction("Flat view");
+    flatView->setObjectName("flat_view");
+    flatView->setCheckable(true);
+    flatView->setChecked(explorer[0].flat);
+    flatView->setToolTip("List sessions individually, sorted by recent use across all sources. "
+                         "This choice applies to the selected tab.");
+    commands->adopt("flat_view", flatView, "Projects");
+    connect(flatView, &QAction::toggled, this, &Window::setFlatView);
     autoCollapseServers = view->addAction("Auto-collapse other servers");
     autoCollapseServers->setObjectName("autoCollapseOtherServers");
     autoCollapseServers->setCheckable(true);
@@ -920,6 +949,7 @@ Window::Window(const QString &directory, bool connectOnStart) : dataDirectory(di
         tree->collapseAll();
         restoreTree(tree, settings.value("expanded").toStringList(), {});
     }
+    showExplorer();
     updateSummary();
     if (connectOnStart && QFile::exists("/.flatpak-info") &&
         settings.value("updates/checkOnStartup", true).toBool())
@@ -948,9 +978,11 @@ void Window::restoreCache(bool connectOnStart) {
     }
     refreshNames();
     QSettings settings(dataDirectory + "/window.ini", QSettings::IniFormat);
-    if (settings.contains("expanded")) {
+    const auto &navigation = explorer[tabs->currentIndex()].navigation;
+    if (!explorer[tabs->currentIndex()].flat &&
+        (navigation.saved || settings.contains("expanded"))) {
         tree->collapseAll();
-        restoreTree(tree, settings.value("expanded").toStringList(), {});
+        restoreTree(tree, navigation.expanded, {});
     }
     syncCurrentSession();
     // Launch is interactive even when a refresh was queued during cache restoration.
@@ -1296,6 +1328,7 @@ void Window::sessionContextMenu(const QPoint &position) {
         });
     }
     menu->addSeparator();
+    menu->addAction(flatView);
     menu->addAction(autoCollapseServers);
     menu->popup(tree->viewport()->mapToGlobal(position));
 }
@@ -1303,10 +1336,24 @@ void Window::projectsContextMenu(QWidget *widget, const QPoint &position) {
     auto *menu = new QMenu(widget);
     menu->setObjectName("projectsContextMenu");
     menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->addAction(flatView);
     menu->addAction(autoCollapseServers);
-    menu->popup(widget->mapToGlobal(position));
+    menu->popup(widget->mapToGlobal(position.x() < 0 ? QPoint{} : position));
+}
+void Window::setFlatView(bool enabled) {
+    const int tab = tabs->currentIndex();
+    auto &state = explorer[tab];
+    if (state.flat == enabled)
+        return;
+    rememberNavigation(tab);
+    state.flat = enabled;
+    QSettings(dataDirectory + "/window.ini", QSettings::IniFormat)
+        .setValue(viewSettings(tab) + "flat", enabled);
+    showExplorer(true);
 }
 QStringList Window::navigationExpansion(int tab) const {
+    if (explorer.value(tab).flat)
+        return explorer.value(tab).navigation.expanded;
     auto keys = expandedKeys(tree);
     const auto *source = qobject_cast<SessionModel *>(filter->sourceModel());
     for (const auto &key : explorer.value(tab).autoCollapsedServers)
@@ -1315,7 +1362,7 @@ QStringList Window::navigationExpansion(int tab) const {
     return keys;
 }
 void Window::updateServerExpansion() {
-    if (!autoCollapseServers)
+    if (!autoCollapseServers || explorer.value(tabs->currentIndex()).flat)
         return;
     auto &state = explorer[tabs->currentIndex()];
     const bool enabled = autoCollapseServers->isChecked();
@@ -1366,6 +1413,8 @@ void Window::updateServerExpansion() {
 }
 void Window::expandActivityViews() {
     const auto &state = explorer[tabs->currentIndex()];
+    if (state.flat)
+        return;
     if (!state.filtering && !expandsByDefault(tabs->currentIndex()))
         return;
     const QSignalBlocker block(tree);
@@ -1607,7 +1656,7 @@ void Window::hostsDialog() {
         "Discover Codex servers and myCodex containers on each host. SSH hosts use your "
         "OpenSSH configuration. Select Connect to enter passwords or passphrases; they are never "
         "saved. Python 3 is required; "
-        "Docker is needed only for myCodex. This Computer is always available. "
+        "Docker is needed only for myCodex. Local is always available. "
         "Disabling a remote host retains terminal output; removing it closes its views.");
     description->setWordWrap(true);
     layout->addWidget(description);
@@ -2129,9 +2178,28 @@ void Window::refreshNames() {
     ids.sort();
     QHash<QString, int> totals, used;
     QHash<QString, int> treeTotals, treeUsed;
+    QMap<QString, QString> locations;
+    QHash<QString, QSet<QString>> locationGroups;
+    const auto locationKey = [this](const BackendProfile &p) {
+        // Legacy/manual profiles may not have a discovery-host ID. Their SSH
+        // destination and options still identify distinct locations.
+        return groupKey(p) + QChar(0x1f) + p.sshHost + QChar(0x1f) +
+               QString::fromUtf8(QJsonDocument(p.identity["sshOptions"].toObject())
+                                     .toJson(QJsonDocument::Compact));
+    };
     for (const auto &id : ids) {
         ++totals[serverLabel(profiles[id])];
         ++treeTotals[groupKey(profiles[id]) + QChar(0x1f) + serverTreeLabel(profiles[id])];
+        const auto group = locationKey(profiles[id]);
+        const auto location = compactLocation(profiles[id]);
+        locations[group] = location;
+        locationGroups[location].insert(group);
+    }
+    QHash<QString, int> locationOrdinals;
+    for (auto it = locations.begin(); it != locations.end(); ++it) {
+        const auto base = it.value();
+        if (locationGroups.value(base).size() > 1)
+            it.value() += QString(" (%1)").arg(++locationOrdinals[base]);
     }
     for (const auto &id : ids) {
         auto &p = profiles[id];
@@ -2144,9 +2212,10 @@ void Window::refreshNames() {
         auto treeName = serverTreeLabel(p);
         const auto treeKey = groupKey(p) + QChar(0x1f) + treeName;
         const int treeOrdinal = ++treeUsed[treeKey];
+        QString suffix;
         if (p.discovered && treeTotals[treeKey] > 1)
-            treeName += QString(" (%1)").arg(treeOrdinal);
-        presentProfile(p, treeName);
+            suffix = QString(" (%1)").arg(treeOrdinal);
+        presentProfile(p, treeName + suffix, suffix, locations.value(locationKey(p)));
         if (changed)
             persist([&] { store->save(p); });
     }
@@ -2169,7 +2238,7 @@ QString Window::groupKey(const BackendProfile &p) const {
 }
 QString Window::groupLabel(const BackendProfile &p) const {
     if (p.sshHost.isEmpty())
-        return "This Computer · " + localUser + "@" + localHost;
+        return "Local · " + localUser + "@" + localHost;
     const auto id = hostId(p);
     if (hosts.contains(id) && p.identity["hostGeneration"].toString() != hosts[id].generation) {
         HostProfile previous{id, p.sshHost};
@@ -2185,7 +2254,20 @@ QString Window::groupLabel(const BackendProfile &p) const {
                         ? QString()
                         : " · " + (user.isEmpty() ? QString() : user + "@") + name);
 }
-void Window::presentProfile(const BackendProfile &p, const QString &label) {
+QString Window::compactLocation(const BackendProfile &p) const {
+    if (p.sshHost.isEmpty())
+        return "Local";
+    const auto id = hostId(p);
+    if (hosts.contains(id) && p.identity["hostGeneration"].toString() == hosts[id].generation)
+        return hosts[id].label();
+    HostProfile source{id, p.sshHost};
+    const auto options = p.identity["sshOptions"].toObject();
+    source.user = options["user"].toString();
+    source.port = options["port"].toInt();
+    return source.label() + (hosts.contains(id) ? " · Previous connection" : "");
+}
+void Window::presentProfile(const BackendProfile &p, const QString &label, const QString &suffix,
+                            const QString &location) {
     const auto sourceIdentity = sessionSourceIdentity(p);
     for (auto it = readStates.begin(); it != readStates.end(); ++it) {
         if (it->backendId != p.id || !it->unread || it->sourceIdentity == sourceIdentity)
@@ -2206,6 +2288,9 @@ void Window::presentProfile(const BackendProfile &p, const QString &label) {
     }
     updateUnreadCount();
     for (auto *source : {model, results}) {
+        source->backendLabel(p.id, {location.isEmpty() ? compactLocation(p) : location,
+                                    p.isContainer() ? "myCodex" : "Codex",
+                                    serverConfigurationName(p) + suffix, groupLabel(p)});
         source->backendGroup(p.id, groupKey(p), groupLabel(p));
         source->backendName(p.id, label.isEmpty() ? serverTreeLabel(p) : label);
         source->backendDetails(p.id, serverDetails(p));
@@ -2355,8 +2440,8 @@ void Window::updateCommandAvailability() {
                                !session.unavailable && !pendingForks.contains(target.key) &&
                                (!session.contextRequired || session.executionObserved));
     enable("restart_session", ready && session.terminalOpen && !session.clientIssue.isEmpty());
-    enable("expand_branch",
-           projectsContext && target.kind != NodeKind::Session && !target.key.isEmpty());
+    enable("expand_branch", !explorer.value(tabs->currentIndex()).flat && projectsContext &&
+                                target.kind != NodeKind::Session && !target.key.isEmpty());
     enable("close_terminal", !terminal->currentKey().isEmpty());
     enable("terminal_find", !terminal->currentKey().isEmpty());
     enable("terminal_print", !terminal->currentKey().isEmpty());
@@ -2369,7 +2454,7 @@ void Window::contextualCommand(const QString &name) {
         forkSession(target.backend, target.thread);
     else if (name == "restart")
         restartTerminal(sessions.value(target.key));
-    else if (name == "expand")
+    else if (name == "expand" && !explorer.value(tabs->currentIndex()).flat)
         walkTree(filter, {}, [&](const QModelIndex &index) {
             if (index.data(KeyRole).toString() == target.key) {
                 tree->expand(index);
@@ -2414,10 +2499,11 @@ void Window::showSettings() {
                           configuredLocalCodex, this, commands,
                           settings.value("application/restoreOpenedTerminals", true).toBool(),
                           settings.value("notifications/enabled", true).toBool(),
-                          settings.value("updates/checkOnStartup", true).toBool());
+                          settings.value("updates/checkOnStartup", true).toBool(),
+                          settings.value("projects/flatShowBackendType", false).toBool());
     connect(&dialog, &SettingsDialog::settingsApplied, this,
             [this, hideUnsaved](bool hide, bool showAll, const QString &localExecutable,
-                                bool restore, bool notify, bool checkUpdates) {
+                                bool restore, bool notify, bool checkUpdates, bool showType) {
                 hideUnsaved->setChecked(hide);
                 QSettings settings(dataDirectory + "/window.ini", QSettings::IniFormat);
                 settings.setValue("backends/myCodex/showAllSessions", showAll);
@@ -2425,6 +2511,9 @@ void Window::showSettings() {
                 settings.setValue("application/restoreOpenedTerminals", restore);
                 settings.setValue("notifications/enabled", notify);
                 settings.setValue("updates/checkOnStartup", checkUpdates);
+                settings.setValue("projects/flatShowBackendType", showType);
+                model->setShowBackendType(showType);
+                results->setShowBackendType(showType);
                 notifications->setEnabled(notify);
                 notifications->setMyCodexWorkdirOnly(!showAll);
                 settings.sync();
@@ -2647,7 +2736,7 @@ void Window::updateConnections() {
         const auto &p = profiles[id];
         const auto state = connectionStates.value(id);
         const auto location =
-            p.sshHost.isEmpty() ? QString("This Computer")
+            p.sshHost.isEmpty() ? QString("Local")
             : hosts.contains(hostId(p)) &&
                     p.identity["hostGeneration"].toString() == hosts[hostId(p)].generation
                 ? hosts[hostId(p)].label()
@@ -2819,7 +2908,7 @@ void Window::refreshScopeFinished(const QString &id, const QStringList &issues) 
         discoveryReport.refreshIssues.append(
             QJsonObject{{"code", "refresh-" + id},
                         {"summary", (id == "local"               ? QString("Local servers")
-                                     : hosts.value(id).isLocal() ? QString("This Computer")
+                                     : hosts.value(id).isLocal() ? QString("Local")
                                                                  : hosts.value(id).ssh) +
                                         ": refresh incomplete"},
                         {"explanation", "Connections in unverified scopes were retained."},
@@ -3112,20 +3201,30 @@ void Window::switchExplorer(int tab) {
     previousTab = tab;
     showExplorer();
 }
-void Window::showExplorer() {
+void Window::showExplorer(bool preserveSelection) {
     const QScopedValueRollback changing(changingExplorer, true);
     const QSignalBlocker block(tree);
     const auto &state = explorer[tabs->currentIndex()];
+    const QSignalBlocker actionBlock(flatView);
+    flatView->setChecked(state.flat);
+    autoCollapseServers->setEnabled(!state.flat);
     filter->setSourceModel(showingSearch() ? results : model);
     filter->setView(static_cast<SessionView>(tabs->currentIndex()),
                     tabs->currentIndex() != int(SessionView::All) && state.filtering
                         ? state.selection
-                        : SessionQuery{});
+                        : SessionQuery{},
+                    state.flat);
+    tree->setRootIsDecorated(!state.flat);
+    tree->setItemsExpandable(!state.flat);
     tree->collapseAll();
     tree->setCurrentIndex({});
     restoreTree(tree, state.navigation.expanded, state.navigation.selected);
     expandActivityViews();
-    syncCurrentSession();
+    if (!preserveSelection)
+        syncCurrentSession();
+    else
+        updateServerExpansion();
+    updateCommandAvailability();
     updateSearchControls();
     if (showingSearch())
         updateSearchSummary();
@@ -3152,9 +3251,7 @@ void Window::updateSearchControls() {
     if (!showingSearch())
         closeSearchDetails();
     if (!all && state.filtering) {
-        int count = 0;
-        for (int i = 0; i < filter->rowCount(); ++i)
-            count += filter->index(i, 0).data(CountRole).toInt();
+        const auto count = model->visibleSessionCount();
         searchNotice->setText(
             state.selection.scoped && !state.scopeCaptured
                 ? "Select a host group, server, folder or session, then choose the selected scope "
@@ -3243,9 +3340,7 @@ void Window::updateSearchSummary() {
     if (!showingSearch())
         return;
     searchFeedback->setVisible(true);
-    int visible = 0;
-    for (int i = 0; i < results->rowCount(); ++i)
-        visible += results->item(i)->data(CountRole).toInt();
+    const auto visible = results->visibleSessionCount();
     const auto hidden = searchSessions.size() - visible;
     searchNotice->setText(QString("%1 results%2")
                               .arg(visible)
@@ -3533,6 +3628,14 @@ void Window::closeEvent(QCloseEvent *event) {
     const auto &state = explorer[tabs->currentIndex()];
     settings.setValue("expanded", state.filtering ? state.unfiltered.expanded
                                                   : navigationExpansion(tabs->currentIndex()));
+    rememberNavigation(tabs->currentIndex());
+    for (auto it = explorer.cbegin(); it != explorer.cend(); ++it) {
+        const auto &navigation = it->filtering ? it->unfiltered : it->navigation;
+        if (navigation.saved) {
+            settings.setValue(viewSettings(it.key()) + "expanded", navigation.expanded);
+            settings.setValue(viewSettings(it.key()) + "collapsed", navigation.collapsed.values());
+        }
+    }
     for (auto *b : backends)
         b->disconnectServer();
     QMainWindow::closeEvent(event);

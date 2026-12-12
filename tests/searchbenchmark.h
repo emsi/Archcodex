@@ -132,7 +132,7 @@ class SearchPaintObserver : public QObject {
     }
 };
 
-inline void runSearchBenchmark(int delay, const QString &shape = {}) {
+inline void runSearchBenchmark(int delay, const QString &shape = {}, bool flat = false) {
     const auto output = qEnvironmentVariable("ARCHCODEX_SEARCH_BENCHMARK");
     if (output.isEmpty())
         QSKIP("Opt-in large Window/PTY benchmark; set ARCHCODEX_SEARCH_BENCHMARK to a JSONL output "
@@ -175,6 +175,9 @@ while True:
         }
     }
     Window window(data.path(), false);
+    auto *flatAction = window.findChild<QAction *>("flat_view");
+    QVERIFY(flatAction);
+    flatAction->setChecked(flat);
     window.resize(1400, 950);
     window.show();
     window.activateWindow();
@@ -349,7 +352,7 @@ while True:
         visible += source->item(i)->data(CountRole).toInt();
     if (shape != "idle")
         QCOMPARE(visible, 5760);
-    if (hostGroups && shape != "idle")
+    if (hostGroups && !flat && shape != "idle")
         for (const auto &profile : servers.profiles)
             QCOMPARE(source->nodeIndex("group:benchmark-" + profile.id).data(CountRole).toInt(),
                      1920);
@@ -359,6 +362,7 @@ while True:
         {"delay_ms", delay},
         {"shape", shape.isEmpty() ? "legacy" : shape},
         {"host_groups", hostGroups},
+        {"flat", flat},
         {"rounds", rounds},
         {"input", shape.isEmpty() ? "Qt" : "XTest"},
         {"elapsed_ms", duration},

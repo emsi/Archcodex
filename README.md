@@ -77,7 +77,7 @@ planned protocol-observation option that requires no Codex changes.
 - **Automatic discovery:** find existing Codex servers and running myCodex
   containers on local and SSH hosts without creating projects manually.
 - **Organized sessions:** browse hosts, servers, compact project folders and
-  conversations, with recent-use ordering.
+  conversations, or choose a flat list per tab, with recent-use ordering.
 - **Live status:** distinguish running and waiting sessions using app-server
   events, without status polling.
 - **Desktop notifications:** open the right session from a Running → Waiting
@@ -100,7 +100,7 @@ planned protocol-observation option that requires no Codex changes.
 1. Start Codex normally on a local or SSH host, or start your myCodex containers.
 2. Launch Archcodex. Local servers and containers are discovered automatically.
 3. Open **Connections → Hosts…** and add an SSH alias once to discover both ordinary
-   Codex servers and myCodex containers there. **This Computer** is always present and enabled.
+   Codex servers and myCodex containers there. **Local** is always present and enabled.
    Docker is needed only for container discovery; the two discovery options are independent.
 4. Expand a host, server and project in **Projects**. Click once or press Enter on
    a session to open its terminal.
@@ -129,6 +129,15 @@ If creation loses its connection, check Projects after reconnecting before
 trying again. Archcodex never automatically repeats a creation request.
 
 ### Choose a view and search
+
+**View → Flat view** (also in the navigator's right-click and keyboard context
+menus) lists individual sessions across all sources. Each tab independently
+remembers its choice; tree mode is the default. Rows show
+**Location · Configuration/Instance — Session title**. Enable
+**Settings → Application → Show backend type in flat session names** to include
+Codex/myCodex. Switching presentation preserves the current search and terminals;
+returning to tree mode restores its expansion choices. Tree expansion and
+auto-collapse controls are inactive while flat.
 
 | View | What it shows |
 | --- | --- |

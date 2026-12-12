@@ -5,11 +5,167 @@
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <tuple>
 using namespace Archcodex;
 class ModelTests : public QObject {
     Q_OBJECT
   private slots:
+    void flatRowsSortAcrossSourcesAndKeepIdentity() {
+        SessionModel model;
+        SessionFilter filter;
+        filter.setSourceModel(&model);
+        QAbstractItemModelTester tester(&filter,
+                                        QAbstractItemModelTester::FailureReportingMode::QtTest);
+        model.backendLabel("local", {"Local", "myCodex", "archcodex-codex", "emsi@desktop"});
+        model.backendLabel("watson", {"watson", "myCodex", "kotlintest-codex (2)", "emsi@watson"});
+        model.backendLabel("ubu", {"ubu", "Codex", "Main", "emsi@ubu"});
+        model.backendDetails("watson", "Socket: /tmp/codex.sock");
+        QList<Session> sessions;
+        for (const auto &[backend, id, title, recency] :
+             {std::tuple{"local", "local-first", "Creating issues", 100},
+              std::tuple{"local", "local-next", "Review agent", 50},
+              std::tuple{"watson", "remote", "kredentials sweep", 90},
+              std::tuple{"ubu", "ubu-first", "Analyze macOS VM setup sessions", 80},
+              std::tuple{"ubu", "ubu-next", "Analyze infrastructure projects", 60}}) {
+            auto s = Session::fromThread(
+                backend,
+                {{"id", id}, {"name", title}, {"cwd", "/work/project"}, {"path", "/saved"}});
+            s.recency = recency;
+            sessions << s;
+        }
+        sessions[1].opened = 85; // Visits, not just remote activity, determine order.
+        sessions[2].unread = true;
+        model.upsertMany(sessions);
+        filter.setView(SessionView::All, {}, true);
+        QCOMPARE(filter.rowCount(), 5);
+        const auto keys = [&] {
+            QStringList result;
+            for (int i = 0; i < filter.rowCount(); ++i) {
+                const auto row = filter.index(i, 0);
+                if (row.parent().isValid() || filter.rowCount(row))
+                    return QStringList{"Unexpected hierarchy"};
+                result << row.data(KeyRole).toString();
+            }
+            return result;
+        };
+        const QStringList order{sessionKey("local", "local-first"), sessionKey("watson", "remote"),
+                                sessionKey("local", "local-next"), sessionKey("ubu", "ubu-first"),
+                                sessionKey("ubu", "ubu-next")};
+        QCOMPARE(keys(), order);
+        QCOMPARE(filter.index(0, 0).data().toString(), "Local · archcodex-codex — Creating issues");
+        QCOMPARE(filter.index(1, 0).data().toString(),
+                 "watson · kotlintest-codex (2) — kredentials sweep");
+        QVERIFY(filter.index(1, 0)
+                    .data(Qt::AccessibleDescriptionRole)
+                    .toString()
+                    .contains("emsi@watson"));
+        QVERIFY(filter.index(1, 0).data(Qt::ToolTipRole).toString().contains("/tmp/codex.sock"));
+        QVERIFY(filter.index(1, 0).data(Qt::FontRole).value<QFont>().bold());
+        const QPersistentModelIndex retained(model.sessionIndex(order[1]));
+        QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+        model.setShowBackendType(true);
+        QCOMPARE(keys(), order);
+        QCOMPARE(filter.index(1, 0).data().toString(),
+                 "watson · myCodex · kotlintest-codex (2) — kredentials sweep");
+        QCOMPARE(filter.index(3, 0).data().toString(),
+                 "ubu · Codex · Main — Analyze macOS VM setup sessions");
+        model.backendLabel("watson", {"renamed", "myCodex", "Other", "emsi@watson"});
+        QVERIFY(retained.isValid());
+        QCOMPARE(keys(), order);
+        QCOMPARE(resets.size(), 0);
+        sessions[2].recency = 100;
+        model.upsert(sessions[2]);
+        QCOMPARE(keys().first(), sessionKey("watson", "remote")); // Descending stable identity tie.
+        filter.setView(SessionView::All);
+        QVERIFY(model.sessionIndex(order[1]).parent().isValid());
+    }
+    void flatVisibilityMatchesTree_data() {
+        QTest::addColumn<int>("view");
+        for (int i = 0; i <= int(SessionView::Opened); ++i)
+            QTest::newRow(qPrintable(QString::number(i))) << i;
+    }
+    void flatVisibilityMatchesTree() {
+        QFETCH(int, view);
+        SessionModel model;
+        SessionFilter filter;
+        filter.setSourceModel(&model);
+        model.setContainerWorkdir("container", "/work");
+        QList<Session> all;
+        for (int i = 0; i < 10; ++i) {
+            auto s =
+                Session::fromThread(i % 2 ? "container" : "host",
+                                    {{"id", QString::number(i)},
+                                     {"name", "Title"},
+                                     {"cwd", i < 6 ? "/work/subdir" : "/outside"},
+                                     {"path", "/saved"},
+                                     {"status", QJsonObject{{"type", i < 4 ? "active" : "idle"},
+                                                            {"activeFlags", QJsonArray{}}}}});
+            s.unread = i == 2;
+            s.terminalOpen = i >= 6;
+            s.unavailable = i == 4 || i == 8;
+            s.known = i != 9;
+            all << s;
+        }
+        model.upsertMany(all);
+        const auto collect = [&] {
+            QSet<QString> result;
+            for (const auto &s : all)
+                if (model.sessionIndex(sessionKey(s.backendId, s.id)).isValid())
+                    result.insert(sessionKey(s.backendId, s.id));
+            return result;
+        };
+        for (const auto &query :
+             {SessionQuery{}, SessionQuery{"Title", true, {"container"}, "/work"}}) {
+            filter.setView(SessionView(view), query);
+            const auto expected = collect();
+            filter.setView(SessionView(view), query, true);
+            QCOMPARE(collect(), expected);
+            QCOMPARE(filter.rowCount(), expected.size());
+            QCOMPARE(model.visibleSessionCount(), expected.size());
+        }
+    }
+    void flatDuplicatesAndLiveUpdatesStayIncremental() {
+        SessionModel model;
+        model.setView(SessionView::All, {}, true);
+        QAbstractItemModelTester tester(&model,
+                                        QAbstractItemModelTester::FailureReportingMode::QtTest);
+        auto a = Session::fromThread("b", {{"id", "first-12345678"},
+                                           {"name", "Same title"},
+                                           {"cwd", "/work"},
+                                           {"path", "/saved"}});
+        auto b = a;
+        b.id = "second-12345678";
+        model.upsertMany({a, b});
+        const auto first = sessionKey(a.backendId, a.id), second = sessionKey(b.backendId, b.id);
+        QVERIFY(model.sessionIndex(first).data() != model.sessionIndex(second).data());
+        QVERIFY(model.sessionIndex(first).data().toString().contains(a.id));
+        QPersistentModelIndex retained(model.sessionIndex(second));
+        QSignalSpy reset(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy inserted(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(&model, &QAbstractItemModel::rowsRemoved);
+        a.cwd = "/changed";
+        a.unread = true;
+        model.upsert(a);
+        QVERIFY(model.sessionIndex(first).data().toString().contains("/changed"));
+        QVERIFY(retained.isValid());
+        QVERIFY(reset.isEmpty() && inserted.isEmpty() && removed.isEmpty());
+        a.title = "Renamed";
+        model.upsert(a);
+        QCOMPARE(retained.data().toString(), "b — Same title");
+        model.remove("b", a.id);
+        QVERIFY(retained.isValid());
+        QCOMPARE(model.rowCount(), 1);
+        model.removeBackend("b");
+        QCOMPARE(model.rowCount(), 0);
+        QVERIFY(!retained.isValid());
+    }
+    void unreadAndUnresolvedAreIndependentOfExecutionState_data() {
+        QTest::addColumn<bool>("flat");
+        QTest::newRow("tree") << false;
+        QTest::newRow("flat") << true;
+    }
     void unreadAndUnresolvedAreIndependentOfExecutionState() {
+        QFETCH(bool, flat);
         SessionModel model;
         SessionFilter filter;
         filter.setSourceModel(&model);
@@ -23,7 +179,7 @@ class ModelTests : public QObject {
                                            {"status", QJsonObject{{"type", "idle"}}}});
         const auto key = sessionKey(s.backendId, s.id);
         model.upsert(s);
-        filter.setView(SessionView::Unread);
+        filter.setView(SessionView::Unread, {}, flat);
         QCOMPARE(filter.rowCount(), 0); // A snapshot of an idle prompt is not new work.
         s.unread = true;
         model.upsert(s);
@@ -76,7 +232,7 @@ class ModelTests : public QObject {
         filter.setSourceModel(&model);
         QAbstractItemModelTester tester(&filter,
                                         QAbstractItemModelTester::FailureReportingMode::QtTest);
-        model.backendGroup("local", "local-host", "This Computer");
+        model.backendGroup("local", "local-host", "Local");
         model.backendGroup("alpha", "ssh-alpha", "Alpha");
         model.backendGroup("remote", "ssh-zeta", "Zeta");
         model.backendGroup("sibling", "ssh-zeta", "Zeta");

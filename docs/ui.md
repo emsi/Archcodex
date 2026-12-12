@@ -14,7 +14,7 @@ resizable divider. Keep the first version simple.
 The left navigator has horizontal tabs above its content: **All**, **Active**, **Running**, **Unread**, then **Opened**. These tabs are views of the same
 project/session data. Each view uses a predicate over the same session model.
 
-Top-level rows group configurations by host: **This Computer** contains local
+Top-level rows group configurations by host: **Local** contains local
 Codex servers and myCodex containers; each configured SSH host has its own group.
 Every level, including hosts, sorts by its newest visible session's recency.
 Server/container nodes within them keep backend routing explicit,
@@ -69,6 +69,38 @@ expansion state while the application is open; a displayed terminal takes priori
 over remembered row selection. Search never changes the selected tab or disables
 tab navigation.
 
+Each existing tab independently offers **Flat view** in View and in navigator
+row, blank-area and heading/tab context menus. Tree mode is the default. Flat
+mode projects the same eligible records directly into top-level session rows;
+collapsed tree branches do not limit membership. All rows sort together by
+`max(opened, recency)` descending and then stable session identity descending.
+Labels and backend type never determine ordering.
+
+Flat rows show `Location · Configuration/Instance — Session title`; Settings →
+Application can enable the `Codex` or `myCodex` type component, initially hidden.
+Configuration suffixes remain separate from parent attention counts. Equal row
+labels gain working-directory and short-session-ID details; colliding short IDs
+use the full ID, and shared IDs add the source identity. Tooltips and accessibility
+descriptions retain full location/source/session details. SSH user/port and previous
+connection context remain visible when present; otherwise the compact location is
+Local or the configured SSH name. Otherwise identical locations receive
+stable-order numeric suffixes.
+
+Presentation toggles preserve the query, captured scope, selected session and
+terminal focus. They neither start backend searches nor acknowledge unread
+updates. Each tab retains its tree expansion/collapse choices while flat, including
+across restarts. Auto-collapse stays configured but is disabled in flat mode;
+switching back applies the existing tree policy. A presentation change rebuilds
+display rows once; incoming batches/status changes update individual flat rows
+and affected duplicate labels. Counts use the model's visible-session index, so
+search progress does not scan every flat row on each batch.
+
+Flat-view choices and tree navigation are stored under stable `projects/views/`
+keys in window.ini. The backend-type preference is `projects/flatShowBackendType`.
+Existing installations keep their tree defaults and legacy expansion fallback;
+no database migration is needed. The planned user-managed Projects view and its
+Add to project action are tracked separately in #45 and are not introduced here.
+
 | View | Membership |
 | --- | --- |
 | All | Saved history and visible live sessions, including disconnected cached rows and open terminals. |
@@ -102,7 +134,7 @@ runtime boundary, rather than a guess based on terminal output or process lists.
 All and Active remember expanded groups; the first visit inherits the current
 expansion state. Running, Unread and Opened expand every branch by default, including
 new branches arriving through events. Explicitly collapsed branches are remembered
-separately for those views during the current GUI run and are not reopened by
+separately for those views across restarts and are not reopened by
 updates or tab changes unless needed to reveal the displayed terminal. Matching
 sessions retain selection through recompression
 and search return. Switching views does not activate a terminal. The initial sidebar is wider to accommodate the
@@ -202,7 +234,7 @@ Changed loaded-session status can advance backend recency; duplicate statuses
 do not. Timestamps use whole seconds, so a transition need not visibly move a row.
 Keyboard switchers freeze their own activation-only order during a gesture.
 
-Host groups use this same rule, so This Computer is not pinned above remote
+Host groups use this same rule, so Local is not pinned above remote
 hosts. Background activity can promote a whole host without changing the active
 terminal. Each tab/search computes parent recency from its visible sessions;
 closing a terminal can lower its host in Opened, and hidden history cannot promote
@@ -462,7 +494,7 @@ backend connection, identified by its backend ID even when names are identical.
 | --- | --- |
 | Backend type | Codex or myCodex. |
 | Configuration / instance | The native Codex configuration (for example Main or a shortened CODEX_HOME path), the myCodex container name, or the unchanged manual connection name. |
-| Location | This Computer or the configured SSH host label. |
+| Location | Local or the configured SSH host label. |
 | Environment mode | The myCodex storage mode, such as Shared or Private; empty for native Codex. |
 | Connection status | Disconnected, Connecting, Connected, or Waiting for host. |
 | Status details | Additional connection feedback, such as loading history, more history available, or a failure explanation. |

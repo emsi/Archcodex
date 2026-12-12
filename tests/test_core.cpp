@@ -211,7 +211,7 @@ class CoreTests : public QObject {
         p.identity["containerName"] = "example-project";
         p.identity["stateMode"] = "Shared";
         QCOMPARE(serverTreeLabel(p), "myCodex · example-project");
-        QCOMPARE(serverLabel(p), "myCodex · example-project · This computer · Shared");
+        QCOMPARE(serverLabel(p), "myCodex · example-project · Local · Shared");
     }
     void inventoryValidationAndOpenPreflight() {
         Fixture f;

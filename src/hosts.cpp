@@ -34,7 +34,7 @@ QString HostProfile::validate() const {
     if (id.isEmpty() || !validText(id, 128))
         return "Invalid host identity.";
     if (isLocal())
-        return sshOptions().isEmpty() ? QString() : "This Computer cannot have SSH options.";
+        return sshOptions().isEmpty() ? QString() : "Local cannot have SSH options.";
     if (!validSshHost(ssh))
         return "Enter an SSH alias, hostname or user@host without command options.";
     static const QRegularExpression username("^[A-Za-z0-9_][A-Za-z0-9_.@+\\-]{0,127}$");
@@ -63,7 +63,7 @@ QString HostProfile::discoveryScope() const {
 }
 QString HostProfile::label() const {
     if (isLocal())
-        return "This Computer";
+        return "Local";
     return (user.isEmpty() ? QString() : user + '@') + ssh +
            (port ? QString(" · port %1").arg(port) : QString());
 }

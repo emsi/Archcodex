@@ -42,6 +42,10 @@ struct SessionQuery {
     QString path;
     bool operator==(const SessionQuery &) const = default;
 };
+struct SessionSourceLabel {
+    QString location, type, configuration, identity;
+    bool operator==(const SessionSourceLabel &) const = default;
+};
 class SessionModel : public QStandardItemModel {
     Q_OBJECT
   public:
@@ -49,6 +53,8 @@ class SessionModel : public QStandardItemModel {
     void backendName(const QString &id, const QString &name);
     void backendGroup(const QString &backend, const QString &group, const QString &label);
     void backendDetails(const QString &id, const QString &details);
+    void backendLabel(const QString &id, const SessionSourceLabel &label);
+    void setShowBackendType(bool show);
     void backendEnvironment(const QString &id, const QString &environment);
     QString environment(const QString &backend) const;
     void project(const Project &project);
@@ -60,13 +66,19 @@ class SessionModel : public QStandardItemModel {
     void setHideUnsaved(bool hide);
     void setContainerWorkdir(const QString &backend, const QString &path);
     void setMyCodexWorkdirOnly(bool enabled);
-    void setView(SessionView view, const SessionQuery &query = {});
+    void setView(SessionView view, const SessionQuery &query = {}, bool flat = false);
     void setReviewedSession(const QString &key);
     bool passesVisibilitySettings(const Session &session) const;
     QModelIndex sessionIndex(const QString &key) const;
     QModelIndex nodeIndex(const QString &key) const;
     SessionView currentView() const {
         return view;
+    }
+    bool isFlat() const {
+        return flat;
+    }
+    int visibleSessionCount() const {
+        return threads.size();
     }
   signals:
     void branchAboutToMove(const QModelIndex &index);
@@ -77,6 +89,13 @@ class SessionModel : public QStandardItemModel {
   private:
     bool hideUnsaved = true;
     bool myCodexWorkdirOnly = true;
+    bool flat = false, showBackendType = false;
+    QHash<QString, SessionSourceLabel> sourceLabels;
+    QHash<QString, QSet<QString>> flatLabels;
+    QHash<QString, QString> rowLabels, rowSuffixes;
+    QString flatLabel(const Session &session) const;
+    void updateFlatRows(const QSet<QString> &keys);
+    void clearRows();
     SessionView view = SessionView::All;
     SessionQuery query;
     QString reviewedSession;
@@ -109,7 +128,7 @@ class SessionFilter : public QSortFilterProxyModel {
   public:
     using View = SessionView;
     explicit SessionFilter(QObject *parent = nullptr);
-    void setView(View view, const SessionQuery &query = {});
+    void setView(View view, const SessionQuery &query = {}, bool flat = false);
 
   protected:
     bool filterAcceptsRow(int row, const QModelIndex &parent) const override;
