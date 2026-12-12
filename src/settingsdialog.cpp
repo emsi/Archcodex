@@ -16,7 +16,7 @@
 namespace Archcodex {
 SettingsDialog::SettingsDialog(bool hide, bool showAll, const QString &localExecutable,
                                QWidget *parent, Commands *registry, bool restore, bool notify,
-                               bool checkUpdates)
+                               bool checkUpdates, bool showType)
     : QDialog(parent), commands(registry) {
     setWindowTitle("Configure Archcodex");
     setObjectName("settingsDialog");
@@ -72,6 +72,12 @@ SettingsDialog::SettingsDialog(bool hide, bool showAll, const QString &localExec
     hideUnsaved->setObjectName("hideUnsavedSetting");
     hideUnsaved->setChecked(hide);
     application->addWidget(hideUnsaved);
+    showBackendType = new QCheckBox("Show backend type in flat session names");
+    showBackendType->setObjectName("flatShowBackendType");
+    showBackendType->setChecked(showType);
+    showBackendType->setToolTip(
+        "Include Codex or myCodex between the location and configuration name in Flat view.");
+    application->addWidget(showBackendType);
     auto *clientLabel = new QLabel("Local Codex executable (this computer)");
     localCodex = new QLineEdit(localExecutable);
     localCodex->setObjectName("localCodexExecutable");
@@ -176,7 +182,7 @@ bool SettingsDialog::apply() {
     }
     emit settingsApplied(hideUnsaved->isChecked(), showAllMyCodexSessions->isChecked(), executable,
                          restoreOpened->isChecked(), notificationsEnabled->isChecked(),
-                         checkUpdatesOnStartup->isChecked());
+                         checkUpdatesOnStartup->isChecked(), showBackendType->isChecked());
     return true;
 }
 } // namespace Archcodex

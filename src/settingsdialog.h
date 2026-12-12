@@ -14,15 +14,18 @@ class SettingsDialog : public QDialog {
     SettingsDialog(bool hideUnsaved, bool showAllMyCodexSessions,
                    const QString &localExecutable = {}, QWidget *parent = nullptr,
                    Commands *commands = nullptr, bool restoreOpened = true,
-                   bool notificationsEnabled = true, bool checkUpdatesOnStartup = true);
+                   bool notificationsEnabled = true, bool checkUpdatesOnStartup = true,
+                   bool showBackendType = false);
   signals:
     void settingsApplied(bool hideUnsaved, bool showAllMyCodexSessions,
                          const QString &localExecutable, bool restoreOpened,
-                         bool notificationsEnabled, bool checkUpdatesOnStartup);
+                         bool notificationsEnabled, bool checkUpdatesOnStartup,
+                         bool showBackendType);
 
   private:
     QCheckBox *hideUnsaved, *showAllMyCodexSessions, *restoreOpened, *notificationsEnabled;
     QCheckBox *checkUpdatesOnStartup;
+    QCheckBox *showBackendType;
     QLineEdit *localCodex;
     QLabel *validation;
     Commands *commands;

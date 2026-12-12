@@ -111,13 +111,22 @@ QModelIndex SessionModel::nodeIndex(const QString &key) const {
         item = groups.value(key.mid(6));
     return item ? item->index() : QModelIndex{};
 }
-void SessionModel::setView(SessionView value, const SessionQuery &selection) {
-    if (view == value && query == selection)
+void SessionModel::setView(SessionView value, const SessionQuery &selection, bool flatten) {
+    if (view == value && query == selection && flat == flatten)
         return;
     view = value;
     if (view != SessionView::Unread)
         reviewedSession.clear();
     query = selection;
+    if (flat != flatten) {
+        emit topologyAboutToChange();
+        flat = flatten;
+        clearRows();
+        for (const auto &backend : backendNames.keys())
+            rebuild(backend);
+        emit topologyChanged();
+        return;
+    }
     // Build paths and aggregates from the selected sessions, not the full history.
     // Records remain intact so switching views never discards metadata or clients.
     for (const auto &backend : backendNames.keys())
@@ -129,6 +138,10 @@ void SessionModel::setReviewedSession(const QString &key) {
     const auto old = reviewedSession;
     reviewedSession = key;
     if (view == SessionView::Unread) {
+        if (flat) {
+            updateFlatRows({old, key});
+            return;
+        }
         QSet<QString> backends;
         for (const auto &candidate : {old, key})
             if (records.contains(candidate))
@@ -160,7 +173,13 @@ void SessionModel::setMyCodexWorkdirOnly(bool enabled) {
         rebuild(backend);
 }
 void SessionModel::backendName(const QString &id, const QString &name) {
+    if (backendNames.value(id) == name)
+        return;
     backendNames[id] = name;
+    if (flat) {
+        updateFlatRows(backendRecords.value(id));
+        return;
+    }
     if (auto *root = roots.value(id)) {
         updateItem(root, {{Qt::DisplayRole, name}});
         aggregate(root);
@@ -216,7 +235,11 @@ void SessionModel::pruneGroups() {
         }
 }
 void SessionModel::backendDetails(const QString &id, const QString &value) {
+    if (details.value(id) == value)
+        return;
     details[id] = value;
+    if (flat)
+        updateFlatRows(backendRecords.value(id));
     if (auto *root = roots.value(id))
         aggregate(root);
 }
@@ -230,6 +253,103 @@ void SessionModel::backendEnvironment(const QString &id, const QString &value) {
     environments[id] = environment;
     if (roots.contains(id))
         rebuild(id);
+    else if (flat)
+        updateFlatRows(backendRecords.value(id));
+}
+void SessionModel::backendLabel(const QString &id, const SessionSourceLabel &label) {
+    if (sourceLabels.contains(id) && sourceLabels[id] == label)
+        return;
+    sourceLabels[id] = label;
+    if (flat)
+        updateFlatRows(backendRecords.value(id));
+}
+void SessionModel::setShowBackendType(bool show) {
+    if (showBackendType == show)
+        return;
+    showBackendType = show;
+    if (flat) {
+        const auto keys = records.keys();
+        updateFlatRows(QSet<QString>(keys.begin(), keys.end()));
+    }
+}
+QString SessionModel::flatLabel(const Session &s) const {
+    const auto source = sourceLabels.value(s.backendId);
+    QStringList parts;
+    if (!source.location.isEmpty())
+        parts << source.location;
+    if (showBackendType && !source.type.isEmpty())
+        parts << source.type;
+    parts << (source.configuration.isEmpty() ? backendNames.value(s.backendId, s.backendId)
+                                             : source.configuration);
+    return parts.join(" · ") + " — " + s.title;
+}
+void SessionModel::updateFlatRows(const QSet<QString> &keys) {
+    // The same canonical records and visibility predicate feed both shapes.
+    // Only changed rows and their name collisions are touched during delivery.
+    bool membershipChanged = false;
+    for (const auto &key : keys)
+        membershipChanged |=
+            threads.contains(key) != (records.contains(key) && visible(records[key]));
+    if (membershipChanged)
+        emit topologyAboutToChange();
+    QSet<QString> labelsChanged, refresh;
+    QList<QStandardItem *> added;
+    for (const auto &key : keys) {
+        const bool include = records.contains(key) && visible(records[key]);
+        const auto label = include ? flatLabel(records[key]) : QString();
+        if (rowLabels.contains(key) && (!include || rowLabels[key] != label)) {
+            const auto old = rowLabels.take(key);
+            flatLabels[old].remove(key);
+            if (flatLabels[old].isEmpty())
+                flatLabels.remove(old);
+            labelsChanged.insert(old);
+        }
+        if (!include) {
+            rowSuffixes.remove(key);
+            if (auto *item = threads.take(key))
+                removeRow(item->row());
+            continue;
+        }
+        if (!rowLabels.contains(key)) {
+            rowLabels[key] = label;
+            flatLabels[label].insert(key);
+            labelsChanged.insert(label);
+        }
+        if (threads.contains(key) && threads[key]->data(PathRole) != records[key].cwd &&
+            flatLabels.value(label).size() > 1)
+            labelsChanged.insert(label);
+        if (!threads.contains(key)) {
+            auto *item = new QStandardItem;
+            item->setEditable(false);
+            item->setFlags(item->flags() | Qt::ItemNeverHasChildren);
+            threads[key] = item;
+            added << item;
+        }
+        refresh.insert(key);
+    }
+    for (const auto &label : labelsChanged) {
+        const auto group = flatLabels.value(label);
+        QHash<QString, int> shortIds, ids;
+        for (const auto &key : group) {
+            ++shortIds[records[key].id.right(8)];
+            ++ids[records[key].id];
+        }
+        for (const auto &key : group) {
+            const auto &s = records[key];
+            auto id = shortIds.value(s.id.right(8)) == 1 ? s.id.right(8) : s.id;
+            if (ids.value(s.id) > 1)
+                id += " · " + s.backendId;
+            rowSuffixes[key] = group.size() > 1
+                                   ? (s.cwd.isEmpty() ? QString() : " · " + s.cwd) + " [" + id + "]"
+                                   : QString();
+            refresh.insert(key);
+        }
+    }
+    for (const auto &key : refresh)
+        updateSession(threads[key], records[key]);
+    invisibleRootItem()->appendRows(added);
+    if (membershipChanged)
+        emit topologyChanged();
 }
 void SessionModel::project(const Project &p) {
     projectNames[projectKey(p.backendId, p.path)] = p.name;
@@ -243,13 +363,18 @@ void SessionModel::updateSession(QStandardItem *item, const Session &s) {
     const auto readText = s.unread        ? QString("Unread update")
                           : s.isBlocked() ? QString("Read · unresolved request")
                                           : QString();
-    const auto text = s.stateText() + "\n" + s.cwd + "\n" + persistence + "\n" + s.id +
+    const auto key = sessionKey(s.backendId, s.id);
+    const auto text = (flat ? sourceLabels.value(s.backendId).identity + "\n" +
+                                  details.value(s.backendId) + "\nSource: " + s.backendId + "\n"
+                            : QString()) +
+                      s.stateText() + "\n" + s.cwd + "\n" + persistence + "\n" + s.id +
                       (readText.isEmpty() ? QString() : "\n" + readText);
     QFont font;
     font.setBold(s.unread);
     QMap<int, QVariant> values{
         {Qt::DisplayRole,
-         s.title + (s.contextRequired && !s.executionObserved ? " · History only" : "") +
+         (flat ? rowLabels.value(key) + rowSuffixes.value(key) : s.title) +
+             (s.contextRequired && !s.executionObserved ? " · History only" : "") +
              (view == SessionView::Unread && !s.needsAttention() ? " · Read" : "")},
         {Qt::FontRole, font},
         {KeyRole, sessionKey(s.backendId, s.id)},
@@ -273,7 +398,9 @@ void SessionModel::updateSession(QStandardItem *item, const Session &s) {
         {UnreadCountRole, int(s.unread)},
         {NeedsAttentionCountRole, int(s.needsAttention())},
         {Qt::ToolTipRole, text},
-        {Qt::AccessibleTextRole, s.title + " — " + s.stateText() + " " + readText}};
+        {Qt::AccessibleDescriptionRole, text},
+        {Qt::AccessibleTextRole,
+         (flat ? flatLabel(s) : s.title) + " — " + s.stateText() + " " + readText}};
     if (item->data(AttentionRole) != s.attention() ||
         item->data(NeedsAttentionCountRole).toInt() != int(s.needsAttention()))
         values[Qt::DecorationRole] = dot(s.attention(), s.needsAttention());
@@ -543,6 +670,10 @@ void SessionModel::addAggregates(QStandardItem *parent, const QList<const Sessio
     publishAggregate(parent, values);
 }
 void SessionModel::rebuild(const QString &backend, const QSet<QString> *changed) {
+    if (flat) {
+        updateFlatRows(backendRecords.value(backend));
+        return;
+    }
     // Membership/path changes come here. Other status/title updates retain every index.
     emit topologyAboutToChange();
     auto *root = roots.value(backend);
@@ -677,7 +808,10 @@ void SessionModel::remove(const QString &backend, const QString &id) {
     const auto key = sessionKey(backend, id);
     if (records.remove(key)) {
         backendRecords[backend].remove(key);
-        rebuild(backend);
+        if (flat)
+            updateFlatRows({key});
+        else
+            rebuild(backend);
     }
 }
 void SessionModel::upsertMany(const QList<Session> &items) {
@@ -689,14 +823,18 @@ void SessionModel::upsertMany(const QList<Session> &items) {
         const bool isVisible = visible(s);
         // Existing folders can accept rows without regrouping or invalidating
         // navigation. Removing/moving a visible row may compact its old path.
-        if (!roots.contains(s.backendId) ||
-            (wasVisible && (!isVisible || normalized(old.cwd) != normalized(s.cwd))))
+        if (!flat && (!roots.contains(s.backendId) ||
+                      (wasVisible && (!isVisible || normalized(old.cwd) != normalized(s.cwd)))))
             structural.insert(s.backendId);
         records[key] = s;
         backendRecords[s.backendId].insert(key);
         changed.insert(key);
         if (!backendNames.contains(s.backendId))
             backendNames[s.backendId] = s.backendId;
+    }
+    if (flat) {
+        updateFlatRows(changed);
+        return;
     }
     for (const auto &backend : structural)
         rebuild(backend, &changed);
@@ -763,8 +901,11 @@ void SessionModel::upsertMany(const QList<Session> &items) {
 void SessionModel::removeBackend(const QString &backend) {
     emit topologyAboutToChange();
     directoryPaths.remove(backend);
-    for (const auto &key : backendRecords.take(backend))
+    const auto removed = backendRecords.take(backend);
+    for (const auto &key : removed)
         records.remove(key);
+    if (flat)
+        updateFlatRows(removed);
     for (const auto &key : threads.keys())
         if (threads[key]->data(BackendRole) == backend)
             threads.remove(key);
@@ -783,21 +924,28 @@ void SessionModel::removeBackend(const QString &backend) {
     environments.remove(backend);
     containerWorkdirs.remove(backend);
     backendGroups.remove(backend);
+    sourceLabels.remove(backend);
     pruneGroups();
     emit topologyChanged();
 }
 void SessionModel::resetResults() {
     emit topologyAboutToChange();
     records.clear();
-    directoryPaths.clear();
     backendRecords.clear();
+    clearRows();
+    emit topologyChanged();
+}
+void SessionModel::clearRows() {
+    directoryPaths.clear();
     roots.clear();
     groups.clear();
     folders.clear();
     threads.clear();
+    flatLabels.clear();
+    rowLabels.clear();
+    rowSuffixes.clear();
     clear(); // One reset, rather than thousands of proxy removal/index updates.
-    setHorizontalHeaderLabels({"Hosts, servers, folders and sessions"});
-    emit topologyChanged();
+    setHorizontalHeaderLabels({flat ? "Sessions" : "Hosts, servers, folders and sessions"});
 }
 SessionFilter::SessionFilter(QObject *parent) : QSortFilterProxyModel(parent) {
     setSortRole(RecencyRole);
@@ -806,9 +954,9 @@ SessionFilter::SessionFilter(QObject *parent) : QSortFilterProxyModel(parent) {
     setDynamicSortFilter(true);
     sort(0, Qt::DescendingOrder);
 }
-void SessionFilter::setView(View value, const SessionQuery &query) {
+void SessionFilter::setView(View value, const SessionQuery &query, bool flat) {
     if (auto *model = qobject_cast<SessionModel *>(sourceModel()))
-        model->setView(value, query);
+        model->setView(value, query, flat);
     invalidate();
 }
 bool SessionFilter::filterAcceptsRow(int row, const QModelIndex &parent) const {

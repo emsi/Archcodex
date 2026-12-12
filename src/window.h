@@ -193,12 +193,15 @@ class Window : public QMainWindow {
         SessionQuery selection;
         QString scopeLabel;
         bool scopeCaptured = false, filtering = false;
+        bool flat = false;
         NavigationState navigation, unfiltered;
         // Automatic server collapses are a presentation overlay, not manual choices.
         QSet<QString> autoCollapsedServers, browsedServers;
     };
     QHash<int, ExplorerState> explorer;
     QAction *autoCollapseServers = nullptr;
+    QAction *flatView = nullptr;
+    void setFlatView(bool enabled);
     QString expansionSession;
     void projectsContextMenu(QWidget *widget, const QPoint &position);
     void updateServerExpansion();
@@ -209,7 +212,7 @@ class Window : public QMainWindow {
     bool captureScope();
     void queryChanged(const QString &text);
     void switchExplorer(int tab);
-    void showExplorer();
+    void showExplorer(bool preserveSelection = false);
     void updateSearchControls();
     bool showingSearch() const;
     void expandActivityViews();
@@ -221,7 +224,9 @@ class Window : public QMainWindow {
     void refreshNames();
     QString groupKey(const BackendProfile &profile) const;
     QString groupLabel(const BackendProfile &profile) const;
-    void presentProfile(const BackendProfile &profile, const QString &label = {});
+    QString compactLocation(const BackendProfile &profile) const;
+    void presentProfile(const BackendProfile &profile, const QString &label = {},
+                        const QString &suffix = {}, const QString &location = {});
     void terminalFocused(const QString &key);
     void syncCurrentSession();
     void clientStateChanged(const Session &session);
