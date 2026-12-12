@@ -1656,7 +1656,7 @@ void Window::hostsDialog() {
         "Discover Codex servers and myCodex containers on each host. SSH hosts use your "
         "OpenSSH configuration. Select Connect to enter passwords or passphrases; they are never "
         "saved. Python 3 is required; "
-        "Docker is needed only for myCodex. This Computer is always available. "
+        "Docker is needed only for myCodex. Local is always available. "
         "Disabling a remote host retains terminal output; removing it closes its views.");
     description->setWordWrap(true);
     layout->addWidget(description);
@@ -2238,7 +2238,7 @@ QString Window::groupKey(const BackendProfile &p) const {
 }
 QString Window::groupLabel(const BackendProfile &p) const {
     if (p.sshHost.isEmpty())
-        return "This Computer · " + localUser + "@" + localHost;
+        return "Local · " + localUser + "@" + localHost;
     const auto id = hostId(p);
     if (hosts.contains(id) && p.identity["hostGeneration"].toString() != hosts[id].generation) {
         HostProfile previous{id, p.sshHost};
@@ -2256,7 +2256,7 @@ QString Window::groupLabel(const BackendProfile &p) const {
 }
 QString Window::compactLocation(const BackendProfile &p) const {
     if (p.sshHost.isEmpty())
-        return "This Computer";
+        return "Local";
     const auto id = hostId(p);
     if (hosts.contains(id) && p.identity["hostGeneration"].toString() == hosts[id].generation)
         return hosts[id].label();
@@ -2736,7 +2736,7 @@ void Window::updateConnections() {
         const auto &p = profiles[id];
         const auto state = connectionStates.value(id);
         const auto location =
-            p.sshHost.isEmpty() ? QString("This Computer")
+            p.sshHost.isEmpty() ? QString("Local")
             : hosts.contains(hostId(p)) &&
                     p.identity["hostGeneration"].toString() == hosts[hostId(p)].generation
                 ? hosts[hostId(p)].label()
@@ -2908,7 +2908,7 @@ void Window::refreshScopeFinished(const QString &id, const QStringList &issues) 
         discoveryReport.refreshIssues.append(
             QJsonObject{{"code", "refresh-" + id},
                         {"summary", (id == "local"               ? QString("Local servers")
-                                     : hosts.value(id).isLocal() ? QString("This Computer")
+                                     : hosts.value(id).isLocal() ? QString("Local")
                                                                  : hosts.value(id).ssh) +
                                         ": refresh incomplete"},
                         {"explanation", "Connections in unverified scopes were retained."},

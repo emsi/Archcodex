@@ -100,7 +100,7 @@ planned protocol-observation option that requires no Codex changes.
 1. Start Codex normally on a local or SSH host, or start your myCodex containers.
 2. Launch Archcodex. Local servers and containers are discovered automatically.
 3. Open **Connections → Hosts…** and add an SSH alias once to discover both ordinary
-   Codex servers and myCodex containers there. **This Computer** is always present and enabled.
+   Codex servers and myCodex containers there. **Local** is always present and enabled.
    Docker is needed only for container discovery; the two discovery options are independent.
 4. Expand a host, server and project in **Projects**. Click once or press Enter on
    a session to open its terminal.

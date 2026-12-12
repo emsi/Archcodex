@@ -25,7 +25,7 @@ class ConnectionsTests : public QObject {
   private slots:
     void fieldsComeFromMetadataAndKeepPunctuation() {
         BackendProfile p{"manual", "Literal · name — unchanged"};
-        auto r = connectionRow(p, {}, "This Computer");
+        auto r = connectionRow(p, {}, "Local");
         QCOMPARE(r.cells[0], "Codex");
         QCOMPARE(r.cells[1], p.name);
         QVERIFY(r.cells[3].isEmpty());
@@ -59,7 +59,7 @@ class ConnectionsTests : public QObject {
         QList<ConnectionRow> records;
         for (int i = 0; i < 80; ++i) {
             BackendProfile p{QString::number(i), QString("Server %1").arg(i, 3, 10, QChar('0'))};
-            auto r = connectionRow(p, {}, i % 2 ? "remote" : "This Computer");
+            auto r = connectionRow(p, {}, i % 2 ? "remote" : "Local");
             r.connectable = true;
             records << r;
         }
@@ -111,7 +111,7 @@ class ConnectionsTests : public QObject {
         parent.show();
         QPointer<ConnectionsDialog> dialog = new ConnectionsDialog(path, &parent);
         dialog->setConnections(
-            {connectionRow({"id", "Long · name — with punctuation"}, {}, "This Computer")});
+            {connectionRow({"id", "Long · name — with punctuation"}, {}, "Local")});
         auto *table = dialog->findChild<QTableView *>();
         dialog->show();
         QVERIFY(QTest::qWaitForWindowExposed(dialog));

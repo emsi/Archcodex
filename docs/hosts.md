@@ -4,7 +4,7 @@ Archcodex has one host configuration for ordinary Codex servers and myCodex
 containers. **Connections → Hosts…** replaces **myCodex hosts…**. Add an SSH alias
 or `user@host` once; both discovery options default to on. Optional user, port and
 identity-file fields and native authentication prompts are described in
-[SSH authentication](ssh-authentication.md). This Computer is implicit, always
+[SSH authentication](ssh-authentication.md). Local is implicit, always
 enabled and cannot be removed. Its ordinary Codex discovery is always enabled;
 local myCodex discovery can be switched off independently.
 
@@ -64,7 +64,7 @@ three-missed-reply defaults; normal session operation remains event-driven.
 Host settings are read from `window.ini`'s `hostsV2` array, falling back to `hosts`
 and then `containerHosts`. See [SSH compatibility](ssh-authentication.md#host-edits-and-compatibility)
 for editing and downgrading connection settings. Existing host IDs, SSH aliases and remote enabled states are
-preserved. A legacy disabled local entry becomes an enabled This Computer with
+preserved. A legacy disabled local entry becomes an enabled **Local** entry with
 only myCodex discovery disabled. Missing local entries are supplied automatically;
 saved attempts to disable the local host or its ordinary discovery are normalized.
 The existing command ID `mycodex_hosts` is retained to preserve custom shortcuts.

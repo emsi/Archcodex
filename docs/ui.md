@@ -14,7 +14,7 @@ resizable divider. Keep the first version simple.
 The left navigator has horizontal tabs above its content: **All**, **Active**, **Running**, **Unread**, then **Opened**. These tabs are views of the same
 project/session data. Each view uses a predicate over the same session model.
 
-Top-level rows group configurations by host: **This Computer** contains local
+Top-level rows group configurations by host: **Local** contains local
 Codex servers and myCodex containers; each configured SSH host has its own group.
 Every level, including hosts, sorts by its newest visible session's recency.
 Server/container nodes within them keep backend routing explicit,
@@ -83,7 +83,7 @@ labels gain working-directory and short-session-ID details; colliding short IDs
 use the full ID, and shared IDs add the source identity. Tooltips and accessibility
 descriptions retain full location/source/session details. SSH user/port and previous
 connection context remain visible when present; otherwise the compact location is
-This Computer or the configured SSH name. Otherwise identical locations receive
+Local or the configured SSH name. Otherwise identical locations receive
 stable-order numeric suffixes.
 
 Presentation toggles preserve the query, captured scope, selected session and
@@ -234,7 +234,7 @@ Changed loaded-session status can advance backend recency; duplicate statuses
 do not. Timestamps use whole seconds, so a transition need not visibly move a row.
 Keyboard switchers freeze their own activation-only order during a gesture.
 
-Host groups use this same rule, so This Computer is not pinned above remote
+Host groups use this same rule, so Local is not pinned above remote
 hosts. Background activity can promote a whole host without changing the active
 terminal. Each tab/search computes parent recency from its visible sessions;
 closing a terminal can lower its host in Opened, and hidden history cannot promote
@@ -494,7 +494,7 @@ backend connection, identified by its backend ID even when names are identical.
 | --- | --- |
 | Backend type | Codex or myCodex. |
 | Configuration / instance | The native Codex configuration (for example Main or a shortened CODEX_HOME path), the myCodex container name, or the unchanged manual connection name. |
-| Location | This Computer or the configured SSH host label. |
+| Location | Local or the configured SSH host label. |
 | Environment mode | The myCodex storage mode, such as Shared or Private; empty for native Codex. |
 | Connection status | Disconnected, Connecting, Connected, or Waiting for host. |
 | Status details | Additional connection feedback, such as loading history, more history available, or a failure explanation. |

@@ -16,8 +16,7 @@ class ModelTests : public QObject {
         filter.setSourceModel(&model);
         QAbstractItemModelTester tester(&filter,
                                         QAbstractItemModelTester::FailureReportingMode::QtTest);
-        model.backendLabel("local",
-                           {"This Computer", "myCodex", "archcodex-codex", "emsi@desktop"});
+        model.backendLabel("local", {"Local", "myCodex", "archcodex-codex", "emsi@desktop"});
         model.backendLabel("watson", {"watson", "myCodex", "kotlintest-codex (2)", "emsi@watson"});
         model.backendLabel("ubu", {"ubu", "Codex", "Main", "emsi@ubu"});
         model.backendDetails("watson", "Socket: /tmp/codex.sock");
@@ -53,8 +52,7 @@ class ModelTests : public QObject {
                                 sessionKey("local", "local-next"), sessionKey("ubu", "ubu-first"),
                                 sessionKey("ubu", "ubu-next")};
         QCOMPARE(keys(), order);
-        QCOMPARE(filter.index(0, 0).data().toString(),
-                 "This Computer · archcodex-codex — Creating issues");
+        QCOMPARE(filter.index(0, 0).data().toString(), "Local · archcodex-codex — Creating issues");
         QCOMPARE(filter.index(1, 0).data().toString(),
                  "watson · kotlintest-codex (2) — kredentials sweep");
         QVERIFY(filter.index(1, 0)
@@ -234,7 +232,7 @@ class ModelTests : public QObject {
         filter.setSourceModel(&model);
         QAbstractItemModelTester tester(&filter,
                                         QAbstractItemModelTester::FailureReportingMode::QtTest);
-        model.backendGroup("local", "local-host", "This Computer");
+        model.backendGroup("local", "local-host", "Local");
         model.backendGroup("alpha", "ssh-alpha", "Alpha");
         model.backendGroup("remote", "ssh-zeta", "Zeta");
         model.backendGroup("sibling", "ssh-zeta", "Zeta");

@@ -2885,7 +2885,7 @@ class WindowTests : public QObject {
         QCOMPARE(restored.hosts["remote"].json(), replacement.json());
         restored.close();
     }
-    void thisComputerCannotBeDisabledOrRemoved() {
+    void localHostCannotBeDisabledOrRemoved() {
         TestHome home;
         QTemporaryDir data;
         Window window(data.path(), false);
@@ -3016,8 +3016,8 @@ class WindowTests : public QObject {
                                                             : QString("myCodex · project"));
             }
         }
-        QCOMPARE(labels, (QSet<QString>{"This Computer · alice@workstation",
-                                        "ssh-alias · remote-machine"}));
+        QCOMPARE(labels,
+                 (QSet<QString>{"Local · alice@workstation", "ssh-alias · remote-machine"}));
         const auto screenshots = qEnvironmentVariable("ARCHCODEX_TEST_SCREENSHOT_DIR");
         for (const auto tab : {0, 3, 2}) {
             for (auto *backend : window.findChildren<Backend *>())

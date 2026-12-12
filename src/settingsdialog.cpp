@@ -78,7 +78,7 @@ SettingsDialog::SettingsDialog(bool hide, bool showAll, const QString &localExec
     showBackendType->setToolTip(
         "Include Codex or myCodex between the location and configuration name in Flat view.");
     application->addWidget(showBackendType);
-    auto *clientLabel = new QLabel("Local Codex executable (this computer)");
+    auto *clientLabel = new QLabel("Local Codex executable");
     localCodex = new QLineEdit(localExecutable);
     localCodex->setObjectName("localCodexExecutable");
     localCodex->setPlaceholderText("Automatic: detected local Codex, then local PATH");
@@ -93,7 +93,7 @@ SettingsDialog::SettingsDialog(bool hide, bool showAll, const QString &localExec
     help(application,
          "Hide entries without saved history. Open terminals bypass this unsaved-session filter. "
          "This setting also appears in the View menu.\n\n"
-         "Remote and myCodex terminals use Codex on this computer. "
+         "Remote and myCodex terminals use the local Codex executable. "
          "Automatic selection reuses the executable found by local server discovery. "
          "If needed, enter the absolute path reported by command -v codex in your local terminal. "
          "This does not change the executable of a local host server or start an app-server.");
@@ -165,8 +165,8 @@ SettingsDialog::SettingsDialog(bool hide, bool showAll, const QString &localExec
 bool SettingsDialog::apply() {
     const auto executable = localCodex->text().trimmed();
     if (!executable.isEmpty() && (!QDir::isAbsolutePath(executable) || !validText(executable))) {
-        validation->setText(
-            "Enter an absolute path on this computer, or leave it empty for automatic selection.");
+        validation->setText("Enter an absolute path on the local computer, or leave it empty for "
+                            "automatic selection.");
         validation->show();
         localCodex->setFocus();
         return false;
