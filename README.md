@@ -131,10 +131,11 @@ trying again. Archcodex never automatically repeats a creation request.
 ### Choose a view and search
 
 **View → Flat view** (also in the navigator's right-click and keyboard context
-menus) lists individual sessions across all sources. Each tab independently
+menus) lists individual sessions across all sources in All, Active, Running,
+Unread and Opened. Each of those tabs independently
 remembers its choice; tree mode is the default. Rows show
 **Location · Configuration/Instance — Session title**. Enable
-**Settings → Application → Show backend type in flat session names** to include
+**Settings → Application → Show backend type in source names** to include
 Codex/myCodex. Switching presentation preserves the current search and terminals;
 returning to tree mode restores its expansion choices. Tree expansion and
 auto-collapse controls are inactive while flat.
@@ -146,8 +147,9 @@ auto-collapse controls are inactive while flat.
 | **Running** | Sessions currently executing a turn. |
 | **Unread** | Unvisited updates and unresolved input or approval requests. |
 | **Opened** | All open terminal views, including retained exited/error output. |
+| **Projects** | Your named collections of sessions, directories and configurations, in manual order. |
 
-Each view keeps its own query and scope. In **All**, choose all servers or a
+Each view keeps its own query; the five global views also keep their own scope. In **All**, choose all servers or a
 selected server/folder to scope conversation search. **Load more history**
 retrieves older session entries. Search counts and progress stay above the tree;
 **Details…** opens a scrollable report of any connections with incomplete coverage.
@@ -164,6 +166,18 @@ session for **Mark as read** or **Mark as unread**. Markers survive restarts; an
 ordinary idle session discovered on reconnect is not marked unread. See
 [Unread sessions](docs/unread.md) for the exact behavior and limitations.
 
+### Organize user projects
+
+In **Projects**, create named collections without changing the global session
+list or terminal workspace. Right-click a session, directory or configuration in
+another tab and choose **Add to project**. Individual sessions appear as direct
+leaves; directories and configurations remain linked subtrees. Drag siblings to
+reorder them or use **Move up / Move down**. Activity never changes their order.
+
+Removing a member or deleting a project changes only your organization. Missing
+sources remain recognizable and offer **Repair reference…**. See
+[user projects](docs/projects.md) for ordering, visibility and persistence details.
+
 ### Navigate with the keyboard
 
 | Shortcut | Action |
@@ -171,7 +185,7 @@ ordinary idle session discovered on reconnect is not marked unread. See
 | Ctrl+Shift+P | Open the command palette |
 | Ctrl+Shift+F | Search terminal scrollback |
 | Ctrl+Alt+P / Ctrl+Alt+F | Focus Projects / its search or filter field |
-| Alt+1–5 | Select All / Active / Running / Unread / Opened |
+| Alt+1–6 | Select All / Active / Running / Unread / Opened / Projects |
 | Alt+0 | Return to the terminal |
 | F6 / Shift+F6 | Switch pane |
 | Ctrl+Tab / Ctrl+Shift+Tab | Cycle recent terminals |

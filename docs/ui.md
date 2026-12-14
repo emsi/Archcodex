@@ -3,7 +3,7 @@
 Status: rudimentary layout requested by the user; interaction details below are
 the design baseline. The [initial implementation](implementation.md) now delivers
 the two-pane layout and records which refinements remain open.
-Last updated: 2026-11-23.
+Last updated: 2026-12-12.
 
 ## 1. Starting layout
 
@@ -11,8 +11,9 @@ Start with a familiar IDE arrangement: a narrow project navigator on the left
 and a large terminal workspace on the right. Use ordinary native widgets and a
 resizable divider. Keep the first version simple.
 
-The left navigator has horizontal tabs above its content: **All**, **Active**, **Running**, **Unread**, then **Opened**. These tabs are views of the same
-project/session data. Each view uses a predicate over the same session model.
+The left navigator has horizontal tabs above its content: **All**, **Active**, **Running**, **Unread**, **Opened**, then **Projects**. The first five tabs are views of the same
+project/session data. Projects is a manually organized projection described in
+[user projects](projects.md). Each view uses a predicate over the same session model.
 
 Top-level rows group configurations by host: **Local** contains local
 Codex servers and myCodex containers; each configured SSH host has its own group.
@@ -62,14 +63,14 @@ customizable docking. These are not implied by the IDE resemblance.
 
 ## 2. Session views
 
-The five views share one model, one connection per backend and one set of pushed
+The five global views share one model, one connection per backend and one set of pushed
 state updates. Filtering never opens/closes a terminal or resumes/cancels work.
 All is the initial view. Each tab retains its own query, scope, selection and
 expansion state while the application is open; a displayed terminal takes priority
 over remembered row selection. Search never changes the selected tab or disables
 tab navigation.
 
-Each existing tab independently offers **Flat view** in View and in navigator
+Each of the five global tabs independently offers **Flat view** in View and in navigator
 row, blank-area and heading/tab context menus. Tree mode is the default. Flat
 mode projects the same eligible records directly into top-level session rows;
 collapsed tree branches do not limit membership. All rows sort together by
@@ -98,8 +99,9 @@ search progress does not scan every flat row on each batch.
 Flat-view choices and tree navigation are stored under stable `projects/views/`
 keys in window.ini. The backend-type preference is `projects/flatShowBackendType`.
 Existing installations keep their tree defaults and legacy expansion fallback;
-no database migration is needed. The planned user-managed Projects view and its
-Add to project action are tracked separately in #45 and are not introduced here.
+no database migration is needed. The Projects tab reuses the same canonical session records and backend-type
+preference, but retains manually ordered explicit members and linked subtrees.
+Flat view and auto-collapse are inactive there; see [user projects](projects.md).
 
 | View | Membership |
 | --- | --- |
@@ -108,6 +110,7 @@ Add to project action are tracked separately in #45 and are not introduced here.
 | Running | Confirmed active turn with no waiting flags. |
 | Unread | Observed updates not yet visited, manually marked sessions, and unresolved blocking input/approval requests. |
 | Opened | Every open GUI terminal view, including retained exited/error output; visibility settings do not hide these views. |
+| Projects | User-managed collections with direct session bookmarks and linked directory/configuration subtrees; manual order at every level. |
 
 Active includes server runtime presence and terminal views that the user has
 opened. A retained exited/error client belongs to Active and Opened, even when the
@@ -138,7 +141,7 @@ separately for those views across restarts and are not reopened by
 updates or tab changes unless needed to reveal the displayed terminal. Matching
 sessions retain selection through recompression
 and search return. Switching views does not activate a terminal. The initial sidebar is wider to accommodate the
-five labels; existing saved window geometry remains respected.
+tab labels; existing saved window geometry remains respected.
 
 Rows update only when their values change, with changed roles sent together.
 Changes into running, idle/waiting or other loaded states advance recency using
@@ -173,7 +176,7 @@ need a connection are disabled while disconnected and rechecked when invoked.
 
 **Auto-collapse other servers** is a checkable option in the Projects heading,
 tab-strip and tree context menus, and in View/the command palette. It defaults to
-off, is remembered across restarts, and applies to all five tabs. When enabled,
+off, is remembered across restarts, and applies to the five global tabs. When enabled,
 switching the displayed terminal collapses other Codex server/myCodex container
 rows and reveals the current session. Host groups are never automatically
 collapsed, so their server/container rows remain accessible. Routing uses the
@@ -378,7 +381,7 @@ controller. Modal dialogs and shortcut recording retain their input.
 
 | Default | Command |
 | --- | --- |
-| Alt+1 / Alt+2 / Alt+3 / Alt+4 / Alt+5 | All / Active / Running / Unread / Opened; focus the tree without opening a session. |
+| Alt+1 / Alt+2 / Alt+3 / Alt+4 / Alt+5 / Alt+6 | All / Active / Running / Unread / Opened / Projects; focus the tree without opening a session. |
 | Alt+0 | Focus the current terminal. |
 | Ctrl+Alt+P | Focus Projects in its current view. |
 | Ctrl+Alt+F | Focus that view's search/filter field. |

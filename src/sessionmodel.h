@@ -29,10 +29,16 @@ enum ModelRole {
     UnreadRole,
     UnreadCountRole,
     NeedsAttentionCountRole,
-    BaseTitleRole
+    BaseTitleRole,
+    SessionKeyRole,
+    UserProjectRole,
+    MemberRole,
+    SourceValidRole,
+    SessionTitleRole,
+    DisambiguationRole
 };
-enum class SessionView { All, Active, Running, Unread, Opened };
-enum class NodeKind { Server, Folder, Session, Group };
+enum class SessionView { All, Active, Running, Unread, Opened, Projects };
+enum class NodeKind { Server, Folder, Session, Group, UserProject };
 // Literal, case-insensitive matching of metadata already held in memory.
 // An empty selected scope deliberately matches nothing, never all backends.
 struct SessionQuery {
@@ -41,10 +47,6 @@ struct SessionQuery {
     QSet<QString> backends;
     QString path;
     bool operator==(const SessionQuery &) const = default;
-};
-struct SessionSourceLabel {
-    QString location, type, configuration, identity;
-    bool operator==(const SessionSourceLabel &) const = default;
 };
 class SessionModel : public QStandardItemModel {
     Q_OBJECT
@@ -69,6 +71,24 @@ class SessionModel : public QStandardItemModel {
     void setView(SessionView view, const SessionQuery &query = {}, bool flat = false);
     void setReviewedSession(const QString &key);
     bool passesVisibilitySettings(const Session &session) const;
+    const QHash<QString, Session> &sessionRecords() const {
+        return records;
+    }
+    QSet<QString> sessionKeys(const QString &backend) const {
+        return backendRecords.value(backend);
+    }
+    SessionSourceLabel sourceLabel(const QString &backend) const {
+        return sourceLabels.value(backend);
+    }
+    QString sourceDetails(const QString &backend) const {
+        return details.value(backend);
+    }
+    bool showsBackendType() const {
+        return showBackendType;
+    }
+    QMap<int, QVariant> sessionRoles(const Session &session, const QString &caption, bool qualified,
+                                     bool reviewed = false) const;
+    static QIcon statusIcon(int attention, bool unread = false);
     QModelIndex sessionIndex(const QString &key) const;
     QModelIndex nodeIndex(const QString &key) const;
     SessionView currentView() const {
@@ -85,6 +105,10 @@ class SessionModel : public QStandardItemModel {
     void branchMoved(const QModelIndex &index);
     void topologyAboutToChange();
     void topologyChanged();
+    // Canonical data changes, independent of the currently displayed tree/filter.
+    // An empty set means visibility/label preferences changed for all sources.
+    void catalogChanged(const QSet<QString> &backends);
+    void recordsChanged(const QSet<QString> &keys);
 
   private:
     bool hideUnsaved = true;

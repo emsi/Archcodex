@@ -35,6 +35,9 @@ static QIcon dot(int attention, bool unread = false) {
             icon.addPixmap(p, mode, state);
     return icon;
 }
+QIcon SessionModel::statusIcon(int attention, bool unread) {
+    return dot(attention, unread);
+}
 static QString folderKey(const QString &backend, const QString &path) {
     return "folder:" + projectKey(backend, path);
 }
@@ -86,6 +89,7 @@ bool SessionModel::visible(const Session &s) const {
     case SessionView::Unread:
         return s.needsAttention() || sessionKey(s.backendId, s.id) == reviewedSession;
     case SessionView::All:
+    case SessionView::Projects:
         return true;
     case SessionView::Opened:
         return s.terminalOpen;
@@ -154,6 +158,7 @@ void SessionModel::setHideUnsaved(bool hide) {
     if (hideUnsaved == hide)
         return;
     hideUnsaved = hide;
+    emit catalogChanged({});
     for (const auto &backend : backendNames.keys())
         rebuild(backend);
 }
@@ -162,6 +167,7 @@ void SessionModel::setContainerWorkdir(const QString &backend, const QString &pa
     if (containerWorkdirs.contains(backend) && containerWorkdirs.value(backend) == workdir)
         return;
     containerWorkdirs[backend] = workdir;
+    emit catalogChanged({backend});
     if (myCodexWorkdirOnly)
         rebuild(backend);
 }
@@ -169,6 +175,7 @@ void SessionModel::setMyCodexWorkdirOnly(bool enabled) {
     if (myCodexWorkdirOnly == enabled)
         return;
     myCodexWorkdirOnly = enabled;
+    emit catalogChanged({});
     for (const auto &backend : containerWorkdirs.keys())
         rebuild(backend);
 }
@@ -176,6 +183,7 @@ void SessionModel::backendName(const QString &id, const QString &name) {
     if (backendNames.value(id) == name)
         return;
     backendNames[id] = name;
+    emit catalogChanged({id});
     if (flat) {
         updateFlatRows(backendRecords.value(id));
         return;
@@ -238,6 +246,7 @@ void SessionModel::backendDetails(const QString &id, const QString &value) {
     if (details.value(id) == value)
         return;
     details[id] = value;
+    emit catalogChanged({id});
     if (flat)
         updateFlatRows(backendRecords.value(id));
     if (auto *root = roots.value(id))
@@ -251,6 +260,7 @@ void SessionModel::backendEnvironment(const QString &id, const QString &value) {
     if (environments.value(id) == environment)
         return;
     environments[id] = environment;
+    emit catalogChanged({id});
     if (roots.contains(id))
         rebuild(id);
     else if (flat)
@@ -260,6 +270,7 @@ void SessionModel::backendLabel(const QString &id, const SessionSourceLabel &lab
     if (sourceLabels.contains(id) && sourceLabels[id] == label)
         return;
     sourceLabels[id] = label;
+    emit catalogChanged({id});
     if (flat)
         updateFlatRows(backendRecords.value(id));
 }
@@ -267,21 +278,17 @@ void SessionModel::setShowBackendType(bool show) {
     if (showBackendType == show)
         return;
     showBackendType = show;
+    emit catalogChanged({});
     if (flat) {
         const auto keys = records.keys();
         updateFlatRows(QSet<QString>(keys.begin(), keys.end()));
     }
 }
 QString SessionModel::flatLabel(const Session &s) const {
-    const auto source = sourceLabels.value(s.backendId);
-    QStringList parts;
-    if (!source.location.isEmpty())
-        parts << source.location;
-    if (showBackendType && !source.type.isEmpty())
-        parts << source.type;
-    parts << (source.configuration.isEmpty() ? backendNames.value(s.backendId, s.backendId)
-                                             : source.configuration);
-    return parts.join(" · ") + " — " + s.title;
+    auto source = sourceLabels.value(s.backendId);
+    if (source.configuration.isEmpty())
+        source.configuration = backendNames.value(s.backendId, s.backendId);
+    return source.caption(showBackendType) + " — " + s.title;
 }
 void SessionModel::updateFlatRows(const QSet<QString> &keys) {
     // The same canonical records and visibility predicate feed both shapes.
@@ -355,7 +362,8 @@ void SessionModel::project(const Project &p) {
     projectNames[projectKey(p.backendId, p.path)] = p.name;
     rebuild(p.backendId);
 }
-void SessionModel::updateSession(QStandardItem *item, const Session &s) {
+QMap<int, QVariant> SessionModel::sessionRoles(const Session &s, const QString &caption,
+                                               bool qualified, bool reviewed) const {
     const auto persistence = s.unavailable        ? "Saved session unavailable"
                              : s.isSaved()        ? "Saved session"
                              : s.persistenceKnown ? "Unsaved session"
@@ -364,20 +372,22 @@ void SessionModel::updateSession(QStandardItem *item, const Session &s) {
                           : s.isBlocked() ? QString("Read · unresolved request")
                                           : QString();
     const auto key = sessionKey(s.backendId, s.id);
-    const auto text = (flat ? sourceLabels.value(s.backendId).identity + "\n" +
-                                  details.value(s.backendId) + "\nSource: " + s.backendId + "\n"
-                            : QString()) +
-                      s.stateText() + "\n" + s.cwd + "\n" + persistence + "\n" + s.id +
-                      (readText.isEmpty() ? QString() : "\n" + readText);
+    const auto text =
+        (qualified ? sourceLabels.value(s.backendId).identity + "\n" + details.value(s.backendId) +
+                         "\nSource: " + s.backendId + "\n"
+                   : QString()) +
+        s.stateText() + "\n" + s.cwd + "\n" + persistence + "\n" + s.id +
+        (readText.isEmpty() ? QString() : "\n" + readText);
     QFont font;
     font.setBold(s.unread);
     QMap<int, QVariant> values{
-        {Qt::DisplayRole,
-         (flat ? rowLabels.value(key) + rowSuffixes.value(key) : s.title) +
-             (s.contextRequired && !s.executionObserved ? " · History only" : "") +
-             (view == SessionView::Unread && !s.needsAttention() ? " · Read" : "")},
+        {Qt::DisplayRole, caption +
+                              (s.contextRequired && !s.executionObserved ? " · History only" : "") +
+                              (reviewed && !s.needsAttention() ? " · Read" : "")},
         {Qt::FontRole, font},
         {KeyRole, sessionKey(s.backendId, s.id)},
+        {SessionKeyRole, key},
+        {SessionTitleRole, s.title},
         {KindRole, int(NodeKind::Session)},
         {BackendRole, s.backendId},
         {BackendsRole, QStringList{s.backendId}},
@@ -399,8 +409,13 @@ void SessionModel::updateSession(QStandardItem *item, const Session &s) {
         {NeedsAttentionCountRole, int(s.needsAttention())},
         {Qt::ToolTipRole, text},
         {Qt::AccessibleDescriptionRole, text},
-        {Qt::AccessibleTextRole,
-         (flat ? flatLabel(s) : s.title) + " — " + s.stateText() + " " + readText}};
+        {Qt::AccessibleTextRole, caption + " — " + s.stateText() + " " + readText}};
+    return values;
+}
+void SessionModel::updateSession(QStandardItem *item, const Session &s) {
+    const auto key = sessionKey(s.backendId, s.id);
+    auto values = sessionRoles(s, flat ? rowLabels.value(key) + rowSuffixes.value(key) : s.title,
+                               flat, view == SessionView::Unread);
     if (item->data(AttentionRole) != s.attention() ||
         item->data(NeedsAttentionCountRole).toInt() != int(s.needsAttention()))
         values[Qt::DecorationRole] = dot(s.attention(), s.needsAttention());
@@ -808,6 +823,7 @@ void SessionModel::remove(const QString &backend, const QString &id) {
     const auto key = sessionKey(backend, id);
     if (records.remove(key)) {
         backendRecords[backend].remove(key);
+        emit recordsChanged({key});
         if (flat)
             updateFlatRows({key});
         else
@@ -832,6 +848,8 @@ void SessionModel::upsertMany(const QList<Session> &items) {
         if (!backendNames.contains(s.backendId))
             backendNames[s.backendId] = s.backendId;
     }
+    if (!changed.isEmpty())
+        emit recordsChanged(changed);
     if (flat) {
         updateFlatRows(changed);
         return;
@@ -925,6 +943,7 @@ void SessionModel::removeBackend(const QString &backend) {
     containerWorkdirs.remove(backend);
     backendGroups.remove(backend);
     sourceLabels.remove(backend);
+    emit catalogChanged({backend});
     pruneGroups();
     emit topologyChanged();
 }
