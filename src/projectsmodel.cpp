@@ -476,7 +476,7 @@ void ProjectsModel::aggregate(QStandardItem *item) {
         waiting += s.isWaiting();
         unread += s.unread;
         needs += s.needsAttention();
-        attention = std::max(attention, s.attention());
+        attention = combinedSessionAttention(attention, s.attention());
     }
     auto label = item->data(BaseTitleRole).toString();
     if (needs)

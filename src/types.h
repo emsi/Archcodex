@@ -104,6 +104,8 @@ struct SessionReadState {
     bool unread = false;
 };
 QString sessionKey(const QString &backend, const QString &thread);
+// Combine existing icon-state codes by display priority, not their numeric value.
+int combinedSessionAttention(int first, int second);
 QString projectKey(const QString &backend, const QString &path);
 bool validText(const QString &text, int maxLength = 4096);
 QStringList terminalArguments(const BackendProfile &profile, const QString &threadId);

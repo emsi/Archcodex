@@ -434,7 +434,7 @@ void SessionModel::aggregate(QStandardItem *p) {
         unknown += s->data(UnknownCountRole).toInt();
         unread += s->data(UnreadCountRole).toInt();
         needsAttention += s->data(NeedsAttentionCountRole).toInt();
-        attention = std::max(attention, s->data(AttentionRole).toInt());
+        attention = combinedSessionAttention(attention, s->data(AttentionRole).toInt());
         recency = std::max(recency, s->data(RecencyRole).toLongLong());
     }
     publishAggregate(p, {{CountRole, count},
@@ -679,7 +679,8 @@ void SessionModel::addAggregates(QStandardItem *parent, const QList<const Sessio
             values[role] = values[role].toInt() + increment;
         values[RecencyRole] =
             std::max(values[RecencyRole].toLongLong(), std::max(s->opened, s->recency));
-        values[AttentionRole] = std::max(values[AttentionRole].toInt(), s->attention());
+        values[AttentionRole] =
+            combinedSessionAttention(values[AttentionRole].toInt(), s->attention());
     }
     // Use the same presentation code as full aggregation, with cached totals.
     publishAggregate(parent, values);

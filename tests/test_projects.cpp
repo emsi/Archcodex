@@ -5,6 +5,7 @@
 #include <QSignalSpy>
 #include <QSqlQuery>
 #include <QTemporaryDir>
+#include <QTreeView>
 #include <QtTest>
 
 using namespace Archcodex;
@@ -69,6 +70,80 @@ void events() {
 class ProjectsTests : public QObject {
     Q_OBJECT
   private slots:
+    void collapsedAncestorsPropagateMixedStatus_data() {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("direct-sessions") << int(NodeKind::Session);
+        QTest::newRow("linked-directory") << int(NodeKind::Folder);
+        QTest::newRow("linked-configuration") << int(NodeKind::Server);
+    }
+    void collapsedAncestorsPropagateMixedStatus() {
+        QFETCH(int, kind);
+        Fixture f;
+        auto idle = f.session("idle", "/work/one", "Waiting");
+        auto work = f.session("work", "/work/two", "Working");
+        work.status = {{"type", "active"}, {"activeFlags", QJsonArray{}}};
+        f.catalog.upsert(work);
+        const auto project = f.projects.createProject("Archcodex");
+        const auto direct = f.add(project, NodeKind::Session, "local", work.cwd, work.id);
+        QString occurrence = "member:" + direct;
+        if (NodeKind(kind) == NodeKind::Session) {
+            f.add(project, NodeKind::Session, "local", idle.cwd, idle.id);
+        } else {
+            const auto scope = f.add(project, NodeKind(kind), "local", "/work");
+            occurrence = "member:" + scope + ":session:" + work.id;
+        }
+        f.projects.setActive(true);
+        QTreeView tree;
+        tree.setModel(&f.projects);
+        const QPersistentModelIndex root(f.projects.nodeIndex("project:" + project));
+        const auto order = childKeys(f.projects, root);
+        const auto pixel = [](const QModelIndex &index, int x = 8, int y = 8) {
+            return qvariant_cast<QIcon>(index.data(Qt::DecorationRole))
+                .pixmap(16, 16, QIcon::Normal, QIcon::Off)
+                .toImage()
+                .pixelColor(x, y);
+        };
+        tree.expand(root);
+        QCOMPARE(pixel(root), QColor("#3986cc"));
+        QCOMPARE(root.data(CountRole).toInt(), 2); // Linked overlap is counted once.
+        QCOMPARE(root.data(RunningCountRole).toInt(), 1);
+        QCOMPARE(root.data(WaitingCountRole).toInt(), 1);
+        tree.collapse(root);
+        QVERIFY(!tree.isExpanded(root));
+        QCOMPARE(pixel(root), QColor("#3986cc"));
+        QSignalSpy topology(&f.projects, &ProjectsModel::topologyChanged);
+        work.clientIssue = "Client failed";
+        f.catalog.upsert(work);
+        QTRY_COMPARE(pixel(root), QColor("#c64b4b"));
+        for (auto parent = f.projects.nodeIndex(occurrence).parent(); parent.isValid();
+             parent = parent.parent())
+            QCOMPARE(pixel(parent), QColor("#c64b4b"));
+        // Blocking requests retain their independent marker even alongside an error.
+        idle.status = {{"type", "active"}, {"activeFlags", QJsonArray{"waitingOnUserInput"}}};
+        f.catalog.upsert(idle);
+        QTRY_COMPARE(root.data(NeedsAttentionCountRole).toInt(), 1);
+        QCOMPARE(pixel(root), QColor("#c64b4b"));
+        QCOMPARE(pixel(root, 12, 3), QColor("#f0b232"));
+        work.clientIssue.clear();
+        work.unread = true;
+        f.catalog.upsert(work);
+        QTRY_COMPARE(pixel(root), QColor("#3986cc"));
+        QCOMPARE(root.data(UnreadCountRole).toInt(), 1);
+        QCOMPARE(root.data(NeedsAttentionCountRole).toInt(), 2);
+        QCOMPARE(pixel(root, 12, 3), QColor("#f0b232"));
+        work.unread = false;
+        work.status = idle.status = {{"type", "idle"}};
+        f.catalog.upsertMany({work, idle});
+        QTRY_COMPARE(pixel(root), QColor("#27ae60"));
+        QCOMPARE(root.data(NeedsAttentionCountRole).toInt(), 0);
+        work.known = idle.known = false;
+        f.catalog.upsertMany({work, idle});
+        QTRY_COMPARE(root.data(AttentionRole).toInt(), 0);
+        QCOMPARE(pixel(root).alpha(), 0);
+        QCOMPARE(childKeys(f.projects, root), order);
+        QCOMPARE(topology.count(), 0);
+        QVERIFY(!tree.isExpanded(root));
+    }
     void directLeavesAndLinkedSubtreesUseCanonicalMembership() {
         Fixture f;
         f.session("creating", "/git/Archcodex", "Creating issues");
