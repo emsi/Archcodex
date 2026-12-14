@@ -10,6 +10,53 @@ using namespace Archcodex;
 class ModelTests : public QObject {
     Q_OBJECT
   private slots:
+    void parentStatusPrioritySurvivesIncrementalChanges_data() {
+        QTest::addColumn<bool>("waitingFirst");
+        QTest::newRow("waiting-then-running") << true;
+        QTest::newRow("running-then-waiting") << false;
+    }
+    void parentStatusPrioritySurvivesIncrementalChanges() {
+        QFETCH(bool, waitingFirst);
+        SessionModel model;
+        model.backendGroup("b", "local", "Local");
+        auto running = Session::fromThread("b", {{"id", "running"},
+                                                 {"cwd", "/work/project"},
+                                                 {"path", "/saved/run"},
+                                                 {"status", QJsonObject{{"type", "active"}}}});
+        auto waiting = running;
+        waiting.id = "waiting";
+        waiting.status = {{"type", "idle"}};
+        model.upsert(waitingFirst ? waiting : running);
+        model.upsert(waitingFirst ? running : waiting);
+        const auto checkAncestors = [&](int expected, const QColor &color) {
+            for (auto parent = model.sessionIndex(sessionKey("b", "running")).parent();
+                 parent.isValid(); parent = parent.parent()) {
+                QCOMPARE(parent.data(AttentionRole).toInt(), expected);
+                QCOMPARE(qvariant_cast<QIcon>(parent.data(Qt::DecorationRole))
+                             .pixmap(16, 16)
+                             .toImage()
+                             .pixelColor(8, 8),
+                         color);
+            }
+        };
+        checkAncestors(running.attention(), QColor("#3986cc"));
+        auto error = running;
+        error.id = "error";
+        error.status = {{"type", "systemError"}};
+        model.upsert(error); // Incremental addition into an existing directory.
+        checkAncestors(error.attention(), QColor("#c64b4b"));
+        error.status = {{"type", "idle"}};
+        model.upsert(error); // Full ancestor recomputation after a status change.
+        checkAncestors(running.attention(), QColor("#3986cc"));
+        model.remove("b", "running");
+        const auto folder = model.sessionIndex(sessionKey("b", "waiting")).parent();
+        QCOMPARE(folder.data(AttentionRole).toInt(), waiting.attention());
+        QCOMPARE(qvariant_cast<QIcon>(folder.data(Qt::DecorationRole))
+                     .pixmap(16, 16)
+                     .toImage()
+                     .pixelColor(8, 8),
+                 QColor("#27ae60"));
+    }
     void flatRowsSortAcrossSourcesAndKeepIdentity() {
         SessionModel model;
         SessionFilter filter;

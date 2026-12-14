@@ -256,10 +256,13 @@ unknown/disconnected states. Retained client errors stay in Active only. Do not 
 alone. Use accessible names and a supplementary symbol or text where necessary.
 Choose actual colors from the desktop theme during visual refinement.
 
-A collapsed project's indicator must still reveal that one of its sessions needs
-input. Proposed attention priority is waiting, error, running, then idle; retain
-connection uncertainty separately rather than hiding it behind that aggregate.
-Detailed counts can appear in the tooltip. Final indicator appearance is open.
+Expanded and collapsed ancestor dots use **error > running > waiting > history/other
+> unknown** priority. An ordinary idle sibling must not conceal running work or
+an error. This rule is shared by user Projects and the global navigator, including
+incremental additions. The independent amber marker still propagates unread
+updates and unresolved input requests, even when the status dot is blue or red.
+Counts and tooltips retain individual state details; collapsing a row does not
+change its aggregate status.
 
 ## 5. Opening a session and terminal behavior
 

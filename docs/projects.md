@@ -38,6 +38,10 @@ in several projects. Explicit session bookmarks remain even when a linked subtre
 also includes them. Status and read state are shared, counts deduplicate sessions
 within each project, and opening another occurrence reuses the same terminal.
 
+Ancestor status dots propagate **error > running > waiting > history/other >
+unknown**, including while collapsed. Amber unread/unresolved-request markers
+remain independent, so running work and pending input can both be visible.
+
 ## Manual order
 
 Drag a row between its siblings, or use **Move up / Move down** in its context

@@ -162,6 +162,25 @@ int Session::attention() const {
         return 2;
     return status["type"].toString() == QStringLiteral("systemError") ? 3 : 1;
 }
+int combinedSessionAttention(int first, int second) {
+    // Idle prompts must not conceal errors or running work. Unread/blocking
+    // requests have their own marker, independently of this status priority.
+    const auto priority = [](int status) {
+        switch (status) {
+        case 3: // Error
+            return 4;
+        case 2: // Running
+            return 3;
+        case 4: // Waiting
+            return 2;
+        case 1: // History / other known state
+            return 1;
+        default: // Unknown
+            return 0;
+        }
+    };
+    return priority(first) >= priority(second) ? first : second;
+}
 QString Session::stateText() const {
     if (!clientIssue.isEmpty())
         return clientIssue;
